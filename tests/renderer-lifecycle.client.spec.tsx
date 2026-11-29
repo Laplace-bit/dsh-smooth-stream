@@ -1,9 +1,10 @@
 import { Context } from '@deepseek-ai/cordis'
-import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
+import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { legacyEntries } from './support/legacy-slots.ts'
 import { apply, inject } from '../src/client/index.ts'
 import { STREAM_SETTINGS_RPC } from '../src/settings-api.ts'
 import { DEFAULT_STREAM_SETTINGS } from '../src/settings.ts'
@@ -61,7 +62,7 @@ for (const builtin of [false, true]) {
   })
   it(`disable restores original component identity; built-in assistant present=${builtin}`, async () => {
     const m = await mount(builtin, true)
-    const face = m.slots.entries('settings.plugin.item')[0]?.inject?.() as unknown as SmoothStreamCardFace
+    const face = legacyEntries(m.slots, 'settings.plugin.item')[0]?.inject?.() as unknown as SmoothStreamCardFace
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     expect(m.agent()).not.toBe(m.OriginalAgent)
     face.edit({ enabled: false })

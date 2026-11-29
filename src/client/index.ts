@@ -1,11 +1,13 @@
 import { createElement, useMemo, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
-// Type-only: the connection Context merge and the plugins section's SlotMap
-// entry ('settings.plugin.item').
+// Type-only: the connection Context merge.
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
-import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+// Type-only: pulls the SlotRegistry service merge (ctx.slots). 0.2.x moved it
+// out of the retired client-runtime package.
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { markdownAvailable } from './primitives-compat.tsx'
 import { TypewriterAssistantNodeView, type ReasoningBodySeat } from './TypewriterAssistantNodeView.tsx'
 import type { AssistantStepPart } from './flowPart.ts'
@@ -22,7 +24,7 @@ import { SmoothStreamCardController } from './smooth-stream-card-controller.ts'
 import { createSmoothStreamSettingsApi } from './smooth-stream-settings-api.ts'
 import { DebugPanel } from './DebugPanel.tsx'
 import { debugRuntime } from './debugRuntime.ts'
-import { NS as SETTINGS_NS, CHAT_NS, en, zh, chatEn, chatZh } from './locales.ts'
+import { NS as SETTINGS_NS, CHAT_NS, en, zh, chatEn, chatZh, type SmoothStreamChatKey } from './locales.ts'
 import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL, type StreamConfig } from '../config.ts'
 import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS, type StreamSettings } from '../settings.ts'
 
@@ -34,7 +36,14 @@ import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS, type StreamSettings } from
  */
 export const inject = ['slots']
 
-type AssistantProps = ChatNodeViewProps<'assistant-step'>
+type AssistantProps = Omit<ChatNodeViewProps<'assistant-step'>, 't'> & {
+  /**
+   * 0.2.x composes the seat's translator from the `conversation` namespace;
+   * the renderer layers `chat` and its own dictionary behind it for the keys
+   * the Harness stopped publishing.
+   */
+  t: TranslateNS<'conversation'> & ((key: SmoothStreamChatKey, params?: Record<string, unknown>) => string)
+}
 
 /**
  * Structural view of the slot registry for the 0.1.7 sidebar Plugins page.
@@ -427,18 +436,18 @@ export function apply(ctx: ClientContext): void {
     syncDebug()
     card.start()
     settingsCtx.effect(() => settingsCtx.locale.register(SETTINGS_NS, { zh, en }), 'dsh-smooth-stream: settings dictionaries')
-    settingsCtx.slots.inject('settings.plugin.item', () => settingsCtx.slots.register({
+    // 0.2.x dropped `settings.plugin.item` along with its settings page. The
+    // registration stays for 0.1.x kernels, where the slot is still declared,
+    // and the registry is reached structurally so the 0.2.x typings need not
+    // name a slot they no longer publish.
+    const legacySlots = settingsCtx.slots as unknown as PluginsPageSlots
+    legacySlots.inject('settings.plugin.item', () => legacySlots.register({
       name: 'settings.plugin.item',
       id: 'smooth-stream',
       key: STREAM_SETTINGS_NS,
       order: 30,
       locale: SETTINGS_NS,
       inject: () => card.inject(),
-    // Older Harness declares this slot as a list (`id`); newer Harness uses a
-    // keyed slot filtered by the Host settings namespace (`key`); 0.2.x
-    // dropped the slot entirely, so this registration simply stays pending and
-    // the Plugins panel below is the only settings surface — exactly the
-    // 0.1.7+ direction, taken to its end.
     } as never, SmoothStreamCard))
     // 0.1.7 moved plugin configuration out of Settings into the sidebar's
     // Plugins panel. The same controller feeds its bundle configuration.
@@ -498,15 +507,18 @@ export function apply(ctx: ClientContext): void {
         : undefined,
       [dispatch, foreignBodyPresent],
     )
+    // Kernels from 0.1.7 place one assistant step at two flow parts — the
+    // reasoning member of the Turn's process disclosure and the response node —
+    // and hand the seat a `groupPart` so the renderer paints only its own
+    // blocks. It stays absent on older kernels, which render each step once and
+    // expect every block, so it is spread conditionally rather than passed as
+    // undefined.
+    const { groupPart: seatGroupPart, ...seatProps } = props as AssistantProps & {
+      groupPart?: AssistantStepPart
+    }
     return createElement(TypewriterAssistantNodeView, {
-      ...props,
-      // Kernels from 0.1.7 place one assistant step at two flow parts — the
-      // reasoning member of the Turn's process disclosure and the response
-      // node — and hand the seat a `groupPart` so the renderer paints only its
-      // own blocks. The pinned kernel version does not declare the field on the
-      // seat props, so it is narrowed here and stays undefined on older kernels
-      // (which render each step once and expect every block).
-      groupPart: (props as { groupPart?: AssistantStepPart }).groupPart,
+      ...seatProps,
+      ...(seatGroupPart === undefined ? {} : { groupPart: seatGroupPart }),
       // Hand the kernel's reasoning Body back to whoever replaced it; without
       // a replacement the takeover keeps the body and its own translation.
       renderReasoningBody,
@@ -581,7 +593,19 @@ export function apply(ctx: ClientContext): void {
           if (builtin.component === configured) builtin.component = inner
         }
       } else {
-        unshadow = ctx.slots.register({
+        // 0.2.x declares an `inject` factory on this seat that only the
+        // built-in renderer supplies; this branch is the 0.1.x fallback for a
+        // kernel without a built-in assistant row, so the registry is reached
+        // structurally rather than widening its whole declaration.
+        // Keep the registry as the receiver: Cordis services bind their
+        // methods to the service instance, so an extracted function loses
+        // `this` and the registration throws.
+        const registerSeat = ctx.slots.register as unknown as (
+          this: unknown,
+          options: Record<string, unknown>,
+          component: unknown,
+        ) => () => void
+        unshadow = registerSeat.call(ctx.slots, {
           name: 'conversation.chat.node',
           key: 'assistant-step',
           priority: -100,
@@ -592,6 +616,10 @@ export function apply(ctx: ClientContext): void {
           // degrade every `t()` call to its raw key.
           locale: 'conversation',
           registrant: 'dsh-smooth-stream',
+          // 0.2.x declares an `inject` factory on this seat. A kernel without a
+          // built-in assistant row has no Host hooks to hand over, and the
+          // renderer only reads what the takeover passes it explicitly.
+          inject: () => ({}),
         }, configured)
       }
       releaseTakeover = () => {

@@ -9,25 +9,19 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { pathToFileURL } from 'node:url'
 import { Context, Service } from '@deepseek-ai/cordis'
-import type { ConnectionRpcHandler, ConnectionRpcHandlerOptions } from '@deepseek-ai/dsh-client-connection'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
-import * as DshSettings from '@deepseek-ai/dsh-settings'
-const { SettingsProvider } = DshSettings
-type SettingsNamespace = DshSettings.SettingsNamespace
 import { afterEach, describe, expect, it } from 'vitest'
+import { LegacySettings } from './support/legacy-settings.ts'
 import { STREAM_PACKAGE_VERSION } from '../src/package-meta.ts'
 import { apply, Config } from '../src/plugin.ts'
 import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../src/settings-api.ts'
 import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS } from '../src/settings.ts'
 
-/** In-memory settings provider -- same shape as the Harness's own specs. */
-class MemorySettings extends SettingsProvider {
-  readonly writable = true
-  protected load(): Promise<Record<string, unknown>> { return Promise.resolve({}) }
-  protected persist(_ns: SettingsNamespace, _section: Record<string, unknown>): Promise<void> {
-    return Promise.resolve()
-  }
-}
+/** Registered endpoint handler; 0.2.x passes a caller peer these specs omit. */
+type RpcHandler = (endpoint: string, payload: unknown, signal: AbortSignal, peer?: unknown) => Promise<unknown>
+
+/** The legacy settings registry this spec mounts in place of the kernel's. */
+const settingsOf = (ctx: Context): LegacySettings => ctx.settings as unknown as LegacySettings
 
 /** One recorded reply, so a route can be driven without a real socket. */
 interface Exchange {
@@ -64,7 +58,7 @@ async function mountHost(fenced: boolean): Promise<{ ctx: Context; routes: WebRo
   ctx.provide('webServer', fakeWebServer(routes) as never)
   ctx.provide('connection', {
     rpc: {
-      handle(_channel: string, _handler: ConnectionRpcHandler, _options: ConnectionRpcHandlerOptions): () => Promise<void> {
+      handle(_channel: string, _handler: RpcHandler, _options: Record<string, unknown>): () => Promise<void> {
         throw new Error('cannot get property "webServer" without inject')
       },
     },
@@ -76,7 +70,7 @@ async function mountHost(fenced: boolean): Promise<{ ctx: Context; routes: WebRo
       }
       : {},
   } as never)
-  await ctx.plugin(MemorySettings).await()
+  await ctx.plugin(LegacySettings).await()
   const fiber = ctx.plugin({ apply, Config })
   await fiber.await()
   return { ctx, routes, dispose: () => fiber.dispose() }
@@ -120,14 +114,14 @@ describe('smooth-stream settings channel fallback', () => {
     const webServer = fakeWebServer(routes)
     ctx.provide('webServer', webServer as never)
     ctx.provide('settings', { settings: {} } as never)
-    let handler: ConnectionRpcHandler | undefined
+    let handler: RpcHandler | undefined
     let removed = 0
     class Connection extends Service {
       constructor(ctx: Context) { super(ctx, 'connection') }
       get rpc() {
         const owner = this.ctx
         return {
-          handle(channel: string, callback: ConnectionRpcHandler) {
+          handle(channel: string, callback: RpcHandler) {
             expect(owner.webServer).toBe(webServer)
             expect(channel).toBe(STREAM_SETTINGS_RPC_CHANNEL)
             handler = callback
@@ -189,7 +183,7 @@ describe('smooth-stream settings channel fallback', () => {
     expect(JSON.parse(write.body)).toMatchObject({
       result: { ok: true, value: { enabled: false, controlScroll: true } },
     })
-    expect(host.ctx.settings.get(STREAM_SETTINGS_NS as SettingsNamespace))
+    expect(settingsOf(host.ctx).get(STREAM_SETTINGS_NS))
       .toMatchObject({ enabled: false, controlScroll: true })
 
     await host.dispose()
@@ -234,7 +228,7 @@ describe('smooth-stream settings channel fallback', () => {
     mounted.push(host.dispose)
     expect(host.routes).toEqual([])
     // The plugin still applies: only the card's read is unavailable.
-    expect(host.ctx.settings.get(STREAM_SETTINGS_NS as SettingsNamespace)).toEqual(DEFAULT_STREAM_SETTINGS)
+    expect(settingsOf(host.ctx).get(STREAM_SETTINGS_NS)).toEqual(DEFAULT_STREAM_SETTINGS)
   })
 })
 

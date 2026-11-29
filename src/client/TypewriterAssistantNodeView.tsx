@@ -1,10 +1,15 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import { JsonBlock, MarkdownText, ImageGallery } from './primitives-compat.tsx'
-import type { ImageLoader, MessageImageLabels } from '@deepseek-ai/dsh-client-ui-attachment'
-import type { ChatNodeViewProps, TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { MessageImageLabels, MessageImageLoader } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type {
+  ChatFileMentions, ChatNodeViewProps, TurnTailOwnerProps,
+} from '@deepseek-ai/dsh-client-ui-chat/client'
 import { belongsToFlowPart } from './flowPart.ts'
 import { AnimatedDisclosure } from './AnimatedDisclosure.tsx'
 import { IconThink } from './harnessIcons.ts'
+import type { SmoothStreamChatKey } from './locales.ts'
+import type { TurnProcessOwnerFace } from './turn-process-face.d.ts'
 import { notifyFollowCommit } from './teleprompterGlide.ts'
 import { useSmoothStreamContent, type StreamSmoothingPreset } from './useSmoothStreamContent.ts'
 import { useFpsGuard } from './useFpsGuard.ts'
@@ -22,7 +27,25 @@ import {
 import { DEFAULT_STREAM_SETTINGS, type StreamMotionPreference } from '../settings.ts'
 import css from './TypewriterAssistantNodeView.module.css'
 
-type AssistantProps = ChatNodeViewProps<'assistant-step'>
+type AssistantProps = Omit<ChatNodeViewProps<'assistant-step'>, 't' | 'turnProcess'> & {
+  /**
+   * 0.2.x composes the seat's translator from the `conversation` namespace;
+   * the renderer layers `chat` and its own dictionary behind it for the keys
+   * the Harness stopped publishing.
+   */
+  t: TranslateNS<'conversation'> & ((key: SmoothStreamChatKey, params?: Record<string, unknown>) => string)
+  /**
+   * Turn-process fold seat. 0.2.x types `spec` with the full projection while
+   * this renderer reads only the answer anchor and the reasoning flag, so the
+   * narrow face is declared once here for both kernels.
+   */
+  turnProcess?: TurnProcessOwnerFace | undefined
+  /**
+   * Closing-turn file-mention resolver. 0.1.x declared it on the seat props;
+   * 0.2.x declares it through `ChatFileMentions` instead.
+   */
+  fileMentions?: ((owner: TurnTailOwnerProps) => ReturnType<ChatFileMentions['forClosing']> | undefined) | undefined
+}
 type MarkdownProps = Pick<ComponentProps<typeof MarkdownText>, 'labels' | 'fileMentions' | 'text'>
 
 /**
@@ -399,7 +422,7 @@ function imageLabels(t: AssistantProps['t']): MessageImageLabels {
 function useSearchableHidden(
   hidden: boolean,
   reveal: () => void,
-): RefObject<HTMLDivElement> {
+): RefObject<HTMLDivElement | null> {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const element = ref.current
@@ -995,14 +1018,14 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     && tail?.closing?.finalNode.seq === data.finalNode.seq
   const eager = streaming || isLatest
   const mentions = useMemo(
-    () => owner === undefined ? undefined : fileMentions(owner),
+    () => owner === undefined ? undefined : fileMentions?.(owner),
     [fileMentions, owner],
   )
   const markdownLabels = useMemo(() => ({
     code: { copyLabel: t('copy'), copiedLabel: t('copied') },
     footnotes: t('markdown.footnotes'),
   }), [t])
-  const imageLoader: ImageLoader = loadImage ?? (async () => {
+  const imageLoader: MessageImageLoader = loadImage ?? (async () => {
     throw new Error(t('image.serviceUnavailable'))
   })
   const hasVisible = streaming

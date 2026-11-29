@@ -9,7 +9,6 @@
 import { Readable } from 'node:stream'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
-import type { ConnectionRpcHandler, ConnectionRpcHandlerOptions } from '@deepseek-ai/dsh-client-connection'
 import { describe, expect, it } from 'vitest'
 import { apply, Config } from '../src/plugin.ts'
 import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../src/settings-api.ts'
@@ -53,9 +52,13 @@ class FakeSettingsForms {
 
 interface RpcRegistration {
   channel: string
-  handler: ConnectionRpcHandler
-  options: ConnectionRpcHandlerOptions
+  /** Registered endpoint handler; 0.2.x passes a caller peer this Host spec omits. */
+  handler: (endpoint: string, payload: unknown, signal: AbortSignal, peer?: unknown) => Promise<unknown>
+  options: Record<string, unknown>
 }
+
+/** Response body of one routed call, read back by the specs. */
+type RpcResult = { result: unknown }
 
 async function mountModern(options: {
   settings?: FakeSettingsForms
@@ -85,7 +88,7 @@ async function mountModern(options: {
           let body = ''
           const response = { writeHead() {}, end(value: string) { body = value }, on() {} } as unknown as ServerResponse
           await options.handler(request, response)
-          return (JSON.parse(body) as { result: Awaited<ReturnType<ConnectionRpcHandler>> }).result
+          return (JSON.parse(body) as RpcResult).result
         },
       }
       return () => {}
@@ -95,7 +98,11 @@ async function mountModern(options: {
     baseUrl: 'http://127.0.0.1:3080',
     settings: { writable: true },
     rpc: {
-      handle(channel: string, handler: ConnectionRpcHandler, rpcOptions: ConnectionRpcHandlerOptions): () => Promise<void> {
+      handle(
+        channel: string,
+        handler: RpcRegistration['handler'],
+        rpcOptions: Record<string, unknown>,
+      ): () => Promise<void> {
         registration = { channel, handler, options: rpcOptions }
         return async () => undefined
       },
@@ -124,12 +131,19 @@ describe('smooth-stream on the modern settings seam', () => {
 
   it('imports the sibling preferences of a section that still carries the retired switch', () => {
     const schema = Schema.object(streamSettingsFields)
-    const imported = schema({
+    const raw = schema({
       enabled: false,
       controlScroll: false,
       thinkAutoExpand: false,
       logarithmicFade: false,
     } as never) as unknown as Record<string, unknown>
+    // 0.2.x resolves a volatile leaf to its writable wrapper; the Host half
+    // unwraps it through the same accessor the projection seam uses.
+    const unwrap = (value: unknown): unknown =>
+      value !== null && typeof value === 'object' && typeof Reflect.get(value, 'get') === 'function'
+        ? (value as { get(): unknown }).get()
+        : value
+    const imported = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, unwrap(value)]))
     expect(imported.enabled).toBe(false)
     expect(imported.controlScroll).toBe(false)
     expect(imported.logarithmicFade).toBe(false)

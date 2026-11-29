@@ -209,6 +209,16 @@ export default defineConfig({
       '@deepseek-ai/dsh-client-runtime/client': resolve(root, 'repro/shims/client-runtime.ts'),
       '@deepseek-ai/dsh-client-runtime': resolve(root, 'repro/shims/client-runtime.ts'),
       '@deepseek-ai/dsh-client-store': resolve(root, 'repro/shims/client-runtime.ts'),
+      // 0.2.x owns SlotRegistry here; the shim re-exports the checked-out one.
+      '@deepseek-ai/dsh-client-ui-renderer/client': resolve(root, 'repro/shims/client-runtime.ts'),
+      // The kernel's module table serves this package's client bundle under its
+      // bare name; Node resolves the empty host entry instead, so the suite
+      // points the bare name at the real browser implementation.
+      ...harnessRoot === null ? {} : {
+        '@deepseek-ai/dsh-client-ui-primitives/client': resolve(harnessRoot, 'packages/client/ui-primitives/src/client/index.ts'),
+        '@deepseek-ai/dsh-client-ui-attachment/client': resolve(harnessRoot, 'packages/client/ui-attachment/src/client/index.ts'),
+        '@deepseek-ai/dsh-client-ui-primitives': resolve(harnessRoot, 'packages/client/ui-primitives/src/client/index.ts'),
+      },
     },
   },
   test: {

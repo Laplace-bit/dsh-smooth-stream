@@ -212,7 +212,15 @@ async function answer(
   const controller = new AbortController()
   res.on('close', () => { controller.abort() })
   try {
-    write(res, envelope.rpcId, await handler(endpoint, envelope.payload, controller.signal))
+    // 0.2.x widened the handler with a caller `PeerScope` that this fallback
+    // router, which exists only for kernels without the Connection service,
+    // has no Peer to supply.
+    const invoke = handler as unknown as (
+      endpoint: string,
+      payload: unknown,
+      signal: AbortSignal,
+    ) => Promise<unknown>
+    write(res, envelope.rpcId, await invoke(endpoint, envelope.payload, controller.signal))
   } catch (error) {
     res.writeHead(500)
     res.end(`handler failure: ${String(error)}`)
