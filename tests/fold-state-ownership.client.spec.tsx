@@ -180,4 +180,84 @@ describe('fold state ownership', () => {
     expect(view.container.querySelector('[data-unbounded]')).not.toBeNull()
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
   })
+
+  it('keeps the saved fold when the same row remounts in one Session', () => {
+    // The kernel's per-Turn record outlives a row, so the plugin's own record
+    // must too: a scroll remount must not re-apply over the reader's fold.
+    let storedOpen = false
+    const setOpen = vi.fn((open: boolean) => { storedOpen = open })
+    function row() {
+      const turnProcess: TurnProcessOwnerFace = {
+        spec: { answerStep: 1, inlineReasoning: true },
+        foldable: true,
+        open: storedOpen,
+        setOpen,
+      }
+      return (
+        <TypewriterAssistantNodeView
+          {...props(1)}
+          sessionId="session-remount"
+          turnProcess={turnProcess}
+          turnFold="expanded"
+        />
+      )
+    }
+
+    const view = render(row())
+    expect(setOpen).toHaveBeenCalledTimes(1)
+    expect(storedOpen).toBe(true)
+
+    // The reader folds it by hand, then scrolls the row out and back in.
+    storedOpen = false
+    setOpen.mockClear()
+    view.unmount()
+    render(row())
+    expect(setOpen).not.toHaveBeenCalled()
+    expect(storedOpen).toBe(false)
+  })
+
+  it('applies the override once in every Session', () => {
+    // A fresh Session may reuse the same Turn number; its record is separate.
+    function mount(sessionId: string) {
+      const setOpen = vi.fn()
+      const turnProcess: TurnProcessOwnerFace = {
+        spec: { answerStep: 1, inlineReasoning: true },
+        foldable: true,
+        open: false,
+        setOpen,
+      }
+      render(
+        <TypewriterAssistantNodeView
+          {...props(1)}
+          sessionId={sessionId}
+          turnProcess={turnProcess}
+          turnFold="expanded"
+        />,
+      )
+      return setOpen
+    }
+
+    expect(mount('session-one')).toHaveBeenCalledTimes(1)
+    expect(mount('session-two')).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the per-row fallback when the seat has no Session identity', () => {
+    // 0.1.x seats omit `sessionId`; a remount there still applies once.
+    let setOpen = vi.fn()
+    const face = (): TurnProcessOwnerFace => ({
+      spec: { answerStep: 1, inlineReasoning: true },
+      foldable: true,
+      open: false,
+      setOpen,
+    })
+    const first = render(
+      <TypewriterAssistantNodeView {...props(1)} turnProcess={face()} turnFold="expanded" />,
+    )
+    expect(setOpen).toHaveBeenCalledTimes(1)
+
+    setOpen = vi.fn()
+    first.unmount()
+    render(<TypewriterAssistantNodeView {...props(1)} turnProcess={face()} turnFold="expanded" />)
+    expect(setOpen).toHaveBeenCalledTimes(1)
+  })
 })

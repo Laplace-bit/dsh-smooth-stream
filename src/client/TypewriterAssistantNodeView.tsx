@@ -45,8 +45,50 @@ type AssistantProps = Omit<ChatNodeViewProps<'assistant-step'>, 't' | 'turnProce
    * 0.2.x declares it through `ChatFileMentions` instead.
    */
   fileMentions?: ((owner: TurnTailOwnerProps) => ReturnType<ChatFileMentions['forClosing']> | undefined) | undefined
+  /**
+   * Current Session identity, delivered by the session-scoped Chat seat on
+   * 0.2.x. The fold override is recorded per Session and Turn; older seats
+   * omit it and keep the per-mounted-row fallback.
+   */
+  sessionId?: string | undefined
 }
 type MarkdownProps = Pick<ComponentProps<typeof MarkdownText>, 'labels' | 'fileMentions' | 'text'>
+
+/**
+ * Turns whose fold override has already been applied, per Session.
+ *
+ * The fold seat exposes only the final `open` value, so a renderer cannot
+ * tell a saved choice from the kernel's temporary default. Keeping the
+ * record per Session and Turn fixes both known failures at once: a row that
+ * mounts later in the same Turn (a paged-in earlier step) or remounts after
+ * scrolling never re-applies over the reader's manual fold, while the same
+ * turn number in another Session is still applied once. Without a Session
+ * identity (0.1.x seats) the renderer keeps its per-mounted-row ref.
+ */
+const APPLIED_SESSIONS_LIMIT = 256
+const appliedTurnOverrides = new Map<string, Set<number>>()
+
+/**
+ * Claim the one override application for this Session and Turn.
+ * @param sessionId - identity of the Session rendering the Turn.
+ * @param turn - Turn number within that Session.
+ * @returns Whether this is the first claim for the pair.
+ */
+function claimTurnOverride(sessionId: string, turn: number): boolean {
+  let turns = appliedTurnOverrides.get(sessionId)
+  if (turns === undefined) {
+    turns = new Set()
+    appliedTurnOverrides.set(sessionId, turns)
+    while (appliedTurnOverrides.size > APPLIED_SESSIONS_LIMIT) {
+      const oldest = appliedTurnOverrides.keys().next().value
+      if (oldest === undefined) break
+      appliedTurnOverrides.delete(oldest)
+    }
+  }
+  if (turns.has(turn)) return false
+  turns.add(turn)
+  return true
+}
 
 /**
  * Kernel seat for one expanded reasoning body. The takeover never names the
@@ -872,6 +914,7 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   controlScroll = true,
   motionPreference = DEFAULT_STREAM_SETTINGS.motionPreference,
   node,
+  sessionId,
   groupPart,
   useTurnData,
   openFile,
@@ -943,9 +986,11 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   // Turn itself to close: an intermediate step settling is not a closed Turn.
   const turnClosed = (node.location.kind === 'turn' || node.location.kind === 'step')
     && node.location.turn.status === 'closed'
-  // One override per Turn and per mounted answer row: the answer is saved the
-  // first time this closed Turn is foldable, and a later manual fold is never
-  // taken back while the row stays mounted.
+  // One override per Turn and Session: the answer is saved the first time this
+  // closed Turn is foldable, and a later manual fold is never taken back by a
+  // second row of the same Turn (a paged-in earlier step) or by this row
+  // remounting after a scroll. Seats without a Session identity fall back to
+  // the previous per-mounted-row rule.
   const syncedTurnRef = useRef<number | null>(null)
   useLayoutEffect(() => {
     if (turnFold === 'follow' || !turnClosed) return
@@ -957,12 +1002,16 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     // A sibling row of the same Turn (an earlier step added by a historical
     // page) must not answer either.
     if (data.step !== (turnProcess.spec.answerStep ?? 0)) return
-    if (syncedTurnRef.current === data.turn) return
-    syncedTurnRef.current = data.turn
+    if (sessionId === undefined) {
+      if (syncedTurnRef.current === data.turn) return
+      syncedTurnRef.current = data.turn
+    } else if (!claimTurnOverride(sessionId, data.turn)) {
+      return
+    }
     // Always save, even when `open` already matches: an unstored open is the
     // kernel's temporary default, which the next input may fold back.
     turnProcess.setOpen(turnFold === 'expanded')
-  }, [turnFold, turnClosed, groupPart, turnProcess, data.turn, data.step])
+  }, [turnFold, turnClosed, groupPart, turnProcess, data.turn, data.step, sessionId])
   const reasoningHidden = turnProcess !== undefined
     && turnProcess.foldable
     && turnProcess.spec.answerStep === data.step
