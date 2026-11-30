@@ -7,7 +7,7 @@
  */
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
+import { groupExpansion, TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
 import type { TurnProcessOwnerFace } from '../src/client/turn-process-face.d.ts'
 import type { ThinkFoldPolicy } from '../src/fold-policy.ts'
 
@@ -240,6 +240,7 @@ describe('fold state ownership', () => {
     const group = document.createElement('div')
     group.setAttribute('data-chat-turn', '1')
     const button = document.createElement('button')
+    button.setAttribute('aria-expanded', 'false')
     group.appendChild(button)
     document.body.appendChild(group)
     fireEvent.click(button)
@@ -312,6 +313,95 @@ describe('fold state ownership', () => {
     )
     expect(clicked).toHaveBeenCalledTimes(1)
 
+    group.remove()
+  })
+
+  it('withdraws the expansion intent when the reader folds the group', () => {
+    // The observer must not reopen a group the reader just collapsed, even
+    // when the answer row does not re-render.
+    const setOpen = vi.fn()
+    const face = (open: boolean): TurnProcessOwnerFace => ({
+      spec: { answerStep: 1, inlineReasoning: true },
+      foldable: true,
+      open,
+      setOpen,
+    })
+    const view = render(
+      <TypewriterAssistantNodeView {...props(1)} sessionId="session-intent" turnProcess={face(false)} turnFold="expanded" />,
+    )
+    expect(setOpen).toHaveBeenCalledWith(true)
+    expect(groupExpansion.wants(1)).toBe(true)
+
+    const group = document.createElement('div')
+    group.setAttribute('data-chat-turn', '1')
+    const header = document.createElement('button')
+    header.setAttribute('aria-expanded', 'false')
+    group.appendChild(header)
+    document.body.appendChild(group)
+    fireEvent.click(header)
+    expect(groupExpansion.wants(1)).toBe(false)
+
+    setOpen.mockClear()
+    view.rerender(
+      <TypewriterAssistantNodeView {...props(1)} sessionId="session-intent" turnProcess={face(false)} turnFold="expanded" />,
+    )
+    expect(setOpen).not.toHaveBeenCalled()
+    group.remove()
+  })
+
+  it('ignores clicks on content instead of a fold toggle', () => {
+    // Copying code or following a link inside the process body is not a fold.
+    const setOpen = vi.fn()
+    const face = (open: boolean): TurnProcessOwnerFace => ({
+      spec: { answerStep: 1, inlineReasoning: true },
+      foldable: true,
+      open,
+      setOpen,
+    })
+    const view = render(
+      <TypewriterAssistantNodeView {...props(1)} sessionId="session-content" turnProcess={face(true)} turnFold="expanded" />,
+    )
+    const group = document.createElement('div')
+    group.setAttribute('data-chat-turn', '1')
+    const body = document.createElement('div')
+    body.setAttribute('data-step-process-body', '')
+    const inner = document.createElement('button')
+    body.appendChild(inner)
+    group.appendChild(body)
+    document.body.appendChild(group)
+    fireEvent.click(inner)
+
+    setOpen.mockClear()
+    view.rerender(
+      <TypewriterAssistantNodeView {...props(1)} sessionId="session-content" turnProcess={face(false)} turnFold="expanded" />,
+    )
+    expect(setOpen).toHaveBeenCalledWith(true)
+    group.remove()
+  })
+
+  it('honours a find-in-page reveal instead of collapsing it again', () => {
+    const setOpen = vi.fn()
+    const face = (open: boolean): TurnProcessOwnerFace => ({
+      spec: { answerStep: 1, inlineReasoning: true },
+      foldable: true,
+      open,
+      setOpen,
+    })
+    const view = render(
+      <TypewriterAssistantNodeView {...props(1)} sessionId="session-find" turnProcess={face(true)} turnFold="collapsed" />,
+    )
+    expect(setOpen).toHaveBeenCalledWith(false)
+
+    const group = document.createElement('div')
+    group.setAttribute('data-chat-turn', '1')
+    document.body.appendChild(group)
+    group.dispatchEvent(new Event('beforematch', { bubbles: true }))
+
+    setOpen.mockClear()
+    view.rerender(
+      <TypewriterAssistantNodeView {...props(1)} sessionId="session-find" turnProcess={face(true)} turnFold="collapsed" />,
+    )
+    expect(setOpen).not.toHaveBeenCalled()
     group.remove()
   })
 

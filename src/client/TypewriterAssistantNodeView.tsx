@@ -77,25 +77,71 @@ interface TurnFoldRecord {
 const APPLIED_SESSIONS_LIMIT = 256
 const appliedTurnOverrides = new Map<string, Map<number, TurnFoldRecord>>()
 
+/** Session whose rendered Turn currently owns the DOM; the client entry's
+ * observer cannot see Session identity any other way. */
+let currentSessionId: string | undefined
+
 /**
- * Turns whose step groups the renderer wants open. The assistant row that
- * closes a Turn may already be unmounted when the kernel folds the group, so
- * the client entry watches the DOM with this set instead of relying on that
- * row's effect. The row only records intent and clears it for reader folds.
+ * Step groups the renderer wants open, keyed by Session and Turn. The
+ * assistant row that closes a Turn may already be unmounted when the kernel
+ * folds the group, so the client entry reads this intent from the DOM
+ * instead of relying on that row's effect. Session scoping keeps turn
+ * numbers from leaking across conversations.
  */
-const wantGroupExpanded = new Set<number>()
+const wantGroupExpanded = new Map<string, Set<number>>()
 
 /** True while a correction clicks a group header itself. */
 let programmaticFoldClick = false
 
-/** View of the wanted-expansion set for the client entry's DOM observer. */
+/** View of the wanted-expansion intent for the client entry's DOM observer. */
 export const groupExpansion = {
   /** @param turn - Turn number within the current Session. */
-  wants(turn: number): boolean { return wantGroupExpanded.has(turn) },
-  /** @param header - Group header to open without recording a reader choice. */
+  wants(turn: number): boolean {
+    return currentSessionId !== undefined && wantGroupExpanded.get(currentSessionId)?.has(turn) === true
+  },
+  /**
+   * Record that this Session's Turn should keep its step group open.
+   * @param sessionId - identity of the Session rendering the Turn.
+   * @param turn - Turn number within that Session.
+   */
+  want(sessionId: string, turn: number): void {
+    currentSessionId = sessionId
+    let turns = wantGroupExpanded.get(sessionId)
+    if (turns === undefined) {
+      turns = new Set()
+      wantGroupExpanded.set(sessionId, turns)
+      while (wantGroupExpanded.size > APPLIED_SESSIONS_LIMIT) {
+        const oldest = wantGroupExpanded.keys().next().value
+        if (oldest === undefined) break
+        wantGroupExpanded.delete(oldest)
+      }
+    }
+    turns.add(turn)
+  },
+  /**
+   * Withdraw the intent, e.g. after a reader fold or a policy change.
+   * @param sessionId - identity of the Session, when known.
+   * @param turn - Turn number within that Session.
+   */
+  withdraw(sessionId: string | undefined, turn: number): void {
+    if (sessionId === undefined) return
+    wantGroupExpanded.get(sessionId)?.delete(turn)
+  },
+  /** Drop every recorded intent, e.g. when the takeover is disabled. */
+  clear(): void { wantGroupExpanded.clear() },
+  /**
+   * Open one header without recording a reader choice or stealing focus.
+   * @param header - Group header whose disclosure should open.
+   */
   click(header: HTMLButtonElement): void {
+    const previous = document.activeElement
     programmaticFoldClick = true
     try { header.click() } finally { programmaticFoldClick = false }
+    // The kernel's header handler focuses the button; give focus back to
+    // wherever the reader had it (typically the composer).
+    if (previous instanceof HTMLElement && previous !== header && previous.isConnected) {
+      previous.focus({ preventScroll: true })
+    }
   },
 }
 
@@ -1039,10 +1085,28 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
       if (!(target instanceof Element)) return
       const group = target.closest('[data-chat-turn]')
       if (group === null || Number(group.getAttribute('data-chat-turn')) !== data.turn) return
+      // Only a process/Turn disclosure toggle is a fold choice; copying code
+      // or following a link inside the body must not lock the Turn.
+      const toggle = target.closest('button[aria-expanded]')
+      if (toggle === null || toggle.closest('[data-step-process-body]') !== null) return
       turnFoldRecord(sessionId, data.turn).userHandled = true
+      groupExpansion.withdraw(sessionId, data.turn)
+    }
+    // Find-in-page and focus protection reveal a hidden process row; that is
+    // reader intent too, and must survive the collapse correction.
+    const markReveal = (event: Event): void => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (target.closest(`[data-chat-turn="${data.turn}"]`) === null) return
+      turnFoldRecord(sessionId, data.turn).userHandled = true
+      groupExpansion.withdraw(sessionId, data.turn)
     }
     document.addEventListener('click', markHandled, true)
-    return () => document.removeEventListener('click', markHandled, true)
+    document.addEventListener('beforematch', markReveal, true)
+    return () => {
+      document.removeEventListener('click', markHandled, true)
+      document.removeEventListener('beforematch', markReveal, true)
+    }
   }, [sessionId, data.turn])
   useLayoutEffect(() => {
     if (turnFold === 'follow' || !turnClosed) return
@@ -1067,17 +1131,17 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     // any reader action. Correct every time until the reader clicks this Turn.
     const record = turnFoldRecord(sessionId, data.turn)
     if (record.userHandled) {
-      wantGroupExpanded.delete(data.turn)
+      groupExpansion.withdraw(sessionId, data.turn)
       return
     }
-    if (wantOpen) wantGroupExpanded.add(data.turn)
-    else wantGroupExpanded.delete(data.turn)
+    if (wantOpen) groupExpansion.want(sessionId, data.turn)
+    else groupExpansion.withdraw(sessionId, data.turn)
     if (turnProcess.open !== wantOpen) turnProcess.setOpen(wantOpen)
     // The kernel also folds this Turn's step group into its header when the
     // Turn closes; that disclosure is local group state with no owner prop.
     // To honour a configured expansion the renderer opens it with a
     // programmatic click, which the listener above ignores (not trusted).
-    if (wantOpen) {
+    if (wantOpen && currentSessionId === sessionId) {
       for (const group of document.querySelectorAll(`[data-chat-turn="${data.turn}"]`)) {
         const body = group.querySelector('[data-step-process-body]')
         const header = body?.parentElement?.querySelector('button[aria-expanded]')

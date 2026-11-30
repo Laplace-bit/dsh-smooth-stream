@@ -48,10 +48,10 @@ type AssistantProps = Omit<ChatNodeViewProps<'assistant-step'>, 't'> & {
 /**
  * Structural view of the slot registry for the 0.1.7 sidebar Plugins page.
  *
- * The page's `plugins.bundle.config` keyed slot is absent from the client typings this
- * package pins (`0.1.0-rc.6`), and one registration only ever needs `inject` and
- * `register`, so those two methods are named here rather than widening the whole
- * registry.
+ * The page's `plugins.bundle.config` keyed slot is absent from the client typings
+ * this package compiles against, and one registration only ever needs `inject`
+ * and `register`, so those two methods are named here rather than widening the
+ * whole registry.
  */
 interface PluginsPageSlots {
   inject(slot: string, register: () => unknown): unknown
@@ -329,7 +329,8 @@ export function apply(ctx: ClientContext): void {
   // unmounted. Expansion is therefore driven from the DOM, not that row.
   if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
     const observer = new MutationObserver(() => {
-      if (settings.getSnapshot().turnFold !== 'expanded') return
+      const snapshot = settings.getSnapshot()
+      if (!snapshot.enabled || snapshot.turnFold !== 'expanded') return
       for (const group of document.querySelectorAll('[data-chat-turn]')) {
         const turn = Number(group.getAttribute('data-chat-turn'))
         if (!groupExpansion.wants(turn)) continue
@@ -352,16 +353,20 @@ export function apply(ctx: ClientContext): void {
     const style = document.createElement('style')
     style.setAttribute('data-dsh-smooth-stream', 'group-height')
     style.textContent = '[data-chat-turn] [data-step-process-body]{max-height:none !important;overflow-y:visible !important}'
-    const syncGroupHeight = (): void => {
-      const full = settings.getSnapshot().thinkHeight === 'full'
+    const syncGroupOverrides = (): void => {
+      const snapshot = settings.getSnapshot()
+      const full = snapshot.enabled && snapshot.thinkHeight === 'full'
       if (full && !style.isConnected) document.head.appendChild(style)
       else if (!full && style.isConnected) style.remove()
+      // Cached intent must not outlive the takeover or an "expanded" policy.
+      if (!snapshot.enabled || snapshot.turnFold !== 'expanded') groupExpansion.clear()
     }
-    const detachGroupHeight = settings.subscribe(syncGroupHeight)
-    syncGroupHeight()
+    const detachGroupOverrides = settings.subscribe(syncGroupOverrides)
+    syncGroupOverrides()
     ctx.effect(() => () => {
-      detachGroupHeight()
+      detachGroupOverrides()
       style.remove()
+      groupExpansion.clear()
     }, 'dsh-smooth-stream: full-height step groups')
   }
   const useControlScroll = (): boolean => useSyncExternalStore(

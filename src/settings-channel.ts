@@ -230,9 +230,9 @@ async function answer(
   const controller = new AbortController()
   res.on('close', () => { controller.abort() })
   try {
-    // 0.2.x widened the handler with a caller `PeerScope` that this fallback
-    // router, which exists only for kernels without the Connection service,
-    // has no Peer to supply.
+    // 0.2.x widened the handler with a caller `PeerScope`; the plugin's own
+    // handlers never read it, so the fallback router keeps the three-argument
+    // call instead of threading the admitted peer through.
     const invoke = handler as unknown as (
       endpoint: string,
       payload: unknown,
