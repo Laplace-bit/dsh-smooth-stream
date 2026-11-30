@@ -77,8 +77,12 @@ interface TurnFoldRecord {
 const APPLIED_SESSIONS_LIMIT = 256
 const appliedTurnOverrides = new Map<string, Map<number, TurnFoldRecord>>()
 
-/** Session whose rendered Turn currently owns the DOM; the client entry's
- * observer cannot see Session identity any other way. */
+/**
+ * Session whose rendered Turn currently owns the DOM; the client entry's
+ * observer cannot see Session identity any other way. The GUI renders one
+ * Session at a time, so the most recently rendered row is accurate there;
+ * side-by-side Sessions would need a Session-scoped DOM boundary instead.
+ */
 let currentSessionId: string | undefined
 
 /**
