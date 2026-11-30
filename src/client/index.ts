@@ -9,7 +9,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import { markdownAvailable } from './primitives-compat.tsx'
-import { TypewriterAssistantNodeView, type ReasoningBodySeat } from './TypewriterAssistantNodeView.tsx'
+import { groupExpansion, TypewriterAssistantNodeView, type ReasoningBodySeat } from './TypewriterAssistantNodeView.tsx'
 import type { AssistantStepPart } from './flowPart.ts'
 import { wrapFollowNodeView, type FollowWrapProps } from './TypewriterToolNodeView.tsx'
 import { SmoothStreamCard } from './SmoothStreamCard.tsx'
@@ -324,6 +324,46 @@ class SettingsCell {
 export function apply(ctx: ClientContext): void {
   const config = readBootConfig()
   const settings = new SettingsCell()
+  // The kernel folds a closed Turn's step group into its header as local
+  // group state, and the assistant row that closes the Turn is often already
+  // unmounted. Expansion is therefore driven from the DOM, not that row.
+  if (typeof document !== 'undefined' && typeof MutationObserver !== 'undefined') {
+    const observer = new MutationObserver(() => {
+      if (settings.getSnapshot().turnFold !== 'expanded') return
+      for (const group of document.querySelectorAll('[data-chat-turn]')) {
+        const turn = Number(group.getAttribute('data-chat-turn'))
+        if (!groupExpansion.wants(turn)) continue
+        const body = group.querySelector('[data-step-process-body]')
+        const header = body?.parentElement?.querySelector('button[aria-expanded]')
+        if (header instanceof HTMLButtonElement && header.getAttribute('aria-expanded') === 'false') {
+          groupExpansion.click(header)
+        }
+      }
+    })
+    observer.observe(document.documentElement, {
+      subtree: true, childList: true, attributes: true, attributeFilter: ['aria-expanded'],
+    })
+    ctx.effect(() => () => observer.disconnect(), 'dsh-smooth-stream: step-group expansion observer')
+  }
+  // The kernel also caps a step group's body at a fixed height unless the
+  // Turn is still running. A full-height preference has to lift that cap, or
+  // expanding the group only shows a 400px scroll box.
+  if (typeof document !== 'undefined') {
+    const style = document.createElement('style')
+    style.setAttribute('data-dsh-smooth-stream', 'group-height')
+    style.textContent = '[data-chat-turn] [data-step-process-body]{max-height:none !important;overflow-y:visible !important}'
+    const syncGroupHeight = (): void => {
+      const full = settings.getSnapshot().thinkHeight === 'full'
+      if (full && !style.isConnected) document.head.appendChild(style)
+      else if (!full && style.isConnected) style.remove()
+    }
+    const detachGroupHeight = settings.subscribe(syncGroupHeight)
+    syncGroupHeight()
+    ctx.effect(() => () => {
+      detachGroupHeight()
+      style.remove()
+    }, 'dsh-smooth-stream: full-height step groups')
+  }
   const useControlScroll = (): boolean => useSyncExternalStore(
     settings.subscribe,
     () => settings.getSnapshot().controlScroll,

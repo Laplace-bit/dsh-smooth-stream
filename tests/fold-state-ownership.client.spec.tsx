@@ -212,8 +212,8 @@ describe('fold state ownership', () => {
   })
 
   it('keeps a hand fold across a remount in one Session', () => {
-    // A fold the reader changed while the row stayed mounted must survive a
-    // later scroll remount.
+    // The kernel keeps a hand fold as local group state, so only the click
+    // can tell it apart from a state the kernel dropped on its own.
     let storedOpen = false
     const setOpen = vi.fn((open: boolean) => { storedOpen = open })
     function row() {
@@ -236,7 +236,16 @@ describe('fold state ownership', () => {
     const view = render(row())
     expect(storedOpen).toBe(true)
 
-    // The reader folds it by hand; the row re-renders with the new state.
+    // The reader clicks this Turn's process group.
+    const group = document.createElement('div')
+    group.setAttribute('data-chat-turn', '1')
+    const button = document.createElement('button')
+    group.appendChild(button)
+    document.body.appendChild(group)
+    fireEvent.click(button)
+    group.remove()
+
+    // The reader's fold: the row re-renders with the kernel's new state.
     storedOpen = false
     setOpen.mockClear()
     view.rerender(row())
@@ -247,6 +256,63 @@ describe('fold state ownership', () => {
     render(row())
     expect(setOpen).not.toHaveBeenCalled()
     expect(storedOpen).toBe(false)
+  })
+
+  it('re-corrects a kernel fold while the row stays mounted', () => {
+    // Scrolling and history paging can drop the kernel's transient open state
+    // without remounting the row; the correction must not need a remount.
+    const setOpen = vi.fn()
+    const face = (open: boolean): TurnProcessOwnerFace => ({
+      spec: { answerStep: 1, inlineReasoning: true },
+      foldable: true,
+      open,
+      setOpen,
+    })
+    const view = render(
+      <TypewriterAssistantNodeView {...props(1)} sessionId="session-kernel-reset" turnProcess={face(true)} turnFold="expanded" />,
+    )
+    expect(setOpen).not.toHaveBeenCalled()
+
+    // The kernel folded the Turn; no reader click happened.
+    view.rerender(
+      <TypewriterAssistantNodeView {...props(1)} sessionId="session-kernel-reset" turnProcess={face(false)} turnFold="expanded" />,
+    )
+    expect(setOpen).toHaveBeenCalledWith(true)
+  })
+
+  it('opens the folded step group when the Turn ends expanded', () => {
+    // The kernel folds a closed Turn's step group into its header; a
+    // configured expansion has to open that local disclosure too.
+    const group = document.createElement('div')
+    group.setAttribute('data-chat-turn', '1')
+    const headerWrap = document.createElement('div')
+    const header = document.createElement('button')
+    header.setAttribute('aria-expanded', 'false')
+    headerWrap.appendChild(header)
+    const body = document.createElement('div')
+    body.setAttribute('data-step-process-body', '')
+    group.appendChild(headerWrap)
+    group.appendChild(body)
+    document.body.appendChild(group)
+    const clicked = vi.fn()
+    header.addEventListener('click', clicked)
+
+    render(
+      <TypewriterAssistantNodeView
+        {...props(1)}
+        sessionId="session-group-open"
+        turnProcess={{
+          spec: { answerStep: 1, inlineReasoning: true },
+          foldable: true,
+          open: true,
+          setOpen: vi.fn(),
+        }}
+        turnFold="expanded"
+      />,
+    )
+    expect(clicked).toHaveBeenCalledTimes(1)
+
+    group.remove()
   })
 
   it('applies the override once in every Session', () => {

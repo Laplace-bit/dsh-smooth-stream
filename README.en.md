@@ -152,7 +152,7 @@ For a local preview, run `pnpm build:repro`, serve the repository with `python3 
 - **Fold behavior**: Per-phase control over how a reasoning block opens and how tall its expanded body grows.
   - **While thinking streams** (expanded by default): Open the reasoning body as it arrives; collapsed leaves it shut until opened by hand.
   - **After it settles** (collapsed by default): Keep the reasoning readable once it stops, or fold it back to its one-line summary.
-  - **Expanded height** (limited by default): Limited keeps the body inside its own 300px scroll box; full lets it grow to its whole height and hands scrolling to the conversation.
+  - **Expanded height** (limited by default): Limited keeps the body inside its own 300px scroll box; full lets it grow to its whole height, hands scrolling to the conversation, and lifts the 400px cap on a Turn's step-group body.
   - **After a turn completes** (follow kernel by default): Whether a finished turn folds its process into the one-line summary. Choosing keep or collapsed applies the chosen state to that turn in the current Session once the turn has closed and is foldable; a fold the reader changes by hand then wins, while a row that remounts after a scroll and finds the kernel state reset is corrected again. Kernels before 0.2 have no Session identity and keep the per-mounted-row rule.
 - **Show render diagnostics** (default off): Opens a live HUD on the right side to inspect FPS, character backlog, spring state, and adjust physical parameters in real time.
 
