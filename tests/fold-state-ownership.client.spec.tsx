@@ -181,9 +181,39 @@ describe('fold state ownership', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
   })
 
-  it('keeps the saved fold when the same row remounts in one Session', () => {
-    // The kernel's per-Turn record outlives a row, so the plugin's own record
-    // must too: a scroll remount must not re-apply over the reader's fold.
+  it('restores the configured fold when a remount finds the kernel state reset', () => {
+    // The kernel keeps the fold only as transient view state, and paging
+    // history in after a scroll can rebuild it. The remount has to correct.
+    function row(open: boolean, setOpen: (open: boolean) => void) {
+      const turnProcess: TurnProcessOwnerFace = {
+        spec: { answerStep: 1, inlineReasoning: true },
+        foldable: true,
+        open,
+        setOpen,
+      }
+      return (
+        <TypewriterAssistantNodeView
+          {...props(1)}
+          sessionId="session-reset"
+          turnProcess={turnProcess}
+          turnFold="expanded"
+        />
+      )
+    }
+
+    const first = vi.fn()
+    const view = render(row(false, first))
+    expect(first).toHaveBeenCalledWith(true)
+
+    view.unmount()
+    const second = vi.fn()
+    render(row(false, second))
+    expect(second).toHaveBeenCalledWith(true)
+  })
+
+  it('keeps a hand fold across a remount in one Session', () => {
+    // A fold the reader changed while the row stayed mounted must survive a
+    // later scroll remount.
     let storedOpen = false
     const setOpen = vi.fn((open: boolean) => { storedOpen = open })
     function row() {
@@ -196,7 +226,7 @@ describe('fold state ownership', () => {
       return (
         <TypewriterAssistantNodeView
           {...props(1)}
-          sessionId="session-remount"
+          sessionId="session-hand-fold"
           turnProcess={turnProcess}
           turnFold="expanded"
         />
@@ -204,12 +234,15 @@ describe('fold state ownership', () => {
     }
 
     const view = render(row())
-    expect(setOpen).toHaveBeenCalledTimes(1)
     expect(storedOpen).toBe(true)
 
-    // The reader folds it by hand, then scrolls the row out and back in.
+    // The reader folds it by hand; the row re-renders with the new state.
     storedOpen = false
     setOpen.mockClear()
+    view.rerender(row())
+    expect(setOpen).not.toHaveBeenCalled()
+
+    // Scrolling the row out and back in must not take the fold back.
     view.unmount()
     render(row())
     expect(setOpen).not.toHaveBeenCalled()

@@ -54,40 +54,52 @@ type AssistantProps = Omit<ChatNodeViewProps<'assistant-step'>, 't' | 'turnProce
 }
 type MarkdownProps = Pick<ComponentProps<typeof MarkdownText>, 'labels' | 'fileMentions' | 'text'>
 
-/**
- * Turns whose fold override has already been applied, per Session.
- *
- * The fold seat exposes only the final `open` value, so a renderer cannot
- * tell a saved choice from the kernel's temporary default. Keeping the
- * record per Session and Turn fixes both known failures at once: a row that
- * mounts later in the same Turn (a paged-in earlier step) or remounts after
- * scrolling never re-applies over the reader's manual fold, while the same
- * turn number in another Session is still applied once. Without a Session
- * identity (0.1.x seats) the renderer keeps its per-mounted-row ref.
- */
-const APPLIED_SESSIONS_LIMIT = 256
-const appliedTurnOverrides = new Map<string, Set<number>>()
+/** One Session/Turn pair's recorded fold decision. */
+interface TurnFoldRecord {
+  /**
+   * The fold changed while this row stayed mounted, so the reader (or the
+   * kernel's own next-input timing) overrode the configured choice. A later
+   * remount must not take that decision back.
+   */
+  userHandled: boolean
+}
 
 /**
- * Claim the one override application for this Session and Turn.
+ * Fold decisions recorded per Session and Turn.
+ *
+ * The fold seat exposes only the final `open` value, so a renderer cannot
+ * tell a saved choice from the kernel's temporary default, and the kernel's
+ * transient open state can be rebuilt when a scroll pages in history. The
+ * record therefore does not mean "applied once, forever": a row that remounts
+ * corrects the Turn again unless the reader changed it by hand. Without a
+ * Session identity (0.1.x seats) the renderer keeps its per-mounted-row ref.
+ */
+const APPLIED_SESSIONS_LIMIT = 256
+const appliedTurnOverrides = new Map<string, Map<number, TurnFoldRecord>>()
+
+/**
+ * Read or create the record for one Session/Turn pair.
  * @param sessionId - identity of the Session rendering the Turn.
  * @param turn - Turn number within that Session.
- * @returns Whether this is the first claim for the pair.
+ * @returns The mutable record for that pair.
  */
-function claimTurnOverride(sessionId: string, turn: number): boolean {
-  let turns = appliedTurnOverrides.get(sessionId)
-  if (turns === undefined) {
-    turns = new Set()
-    appliedTurnOverrides.set(sessionId, turns)
+function turnFoldRecord(sessionId: string, turn: number): TurnFoldRecord {
+  let perTurn = appliedTurnOverrides.get(sessionId)
+  if (perTurn === undefined) {
+    perTurn = new Map()
+    appliedTurnOverrides.set(sessionId, perTurn)
     while (appliedTurnOverrides.size > APPLIED_SESSIONS_LIMIT) {
       const oldest = appliedTurnOverrides.keys().next().value
       if (oldest === undefined) break
       appliedTurnOverrides.delete(oldest)
     }
   }
-  if (turns.has(turn)) return false
-  turns.add(turn)
-  return true
+  let record = perTurn.get(turn)
+  if (record === undefined) {
+    record = { userHandled: false }
+    perTurn.set(turn, record)
+  }
+  return record
 }
 
 /**
@@ -986,12 +998,14 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   // Turn itself to close: an intermediate step settling is not a closed Turn.
   const turnClosed = (node.location.kind === 'turn' || node.location.kind === 'step')
     && node.location.turn.status === 'closed'
-  // One override per Turn and Session: the answer is saved the first time this
-  // closed Turn is foldable, and a later manual fold is never taken back by a
-  // second row of the same Turn (a paged-in earlier step) or by this row
-  // remounting after a scroll. Seats without a Session identity fall back to
-  // the previous per-mounted-row rule.
-  const syncedTurnRef = useRef<number | null>(null)
+  // One override per Turn and Session, re-corrected on every mount: the kernel
+  // keeps the fold only as transient view state, so a row that remounts after
+  // a scroll may find the Turn folded again and must restore the configured
+  // choice. A fold the reader changes while the row stays mounted is left
+  // alone, and recorded so a later remount does not take it back. Seats
+  // without a Session identity fall back to the per-mounted-row rule.
+  const correctedTurnRef = useRef<number | null>(null)
+  const appliedOpenRef = useRef<boolean | undefined>(undefined)
   useLayoutEffect(() => {
     if (turnFold === 'follow' || !turnClosed) return
     // A split kernel renders one answer step as a reasoning row and a response
@@ -1002,15 +1016,35 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     // A sibling row of the same Turn (an earlier step added by a historical
     // page) must not answer either.
     if (data.step !== (turnProcess.spec.answerStep ?? 0)) return
-    if (sessionId === undefined) {
-      if (syncedTurnRef.current === data.turn) return
-      syncedTurnRef.current = data.turn
-    } else if (!claimTurnOverride(sessionId, data.turn)) {
+    const wantOpen = turnFold === 'expanded'
+    if (correctedTurnRef.current !== data.turn) {
+      if (sessionId !== undefined && turnFoldRecord(sessionId, data.turn).userHandled) {
+        correctedTurnRef.current = data.turn
+        return
+      }
+      correctedTurnRef.current = data.turn
+      appliedOpenRef.current = wantOpen
+      // Always save, even when `open` already matches: an unstored open is the
+      // kernel's temporary default, which a remount (or the next input) folds
+      // back, so the configured choice has to be written down again.
+      turnProcess.setOpen(wantOpen)
       return
     }
-    // Always save, even when `open` already matches: an unstored open is the
-    // kernel's temporary default, which the next input may fold back.
-    turnProcess.setOpen(turnFold === 'expanded')
+    if (sessionId !== undefined) {
+      const record = turnFoldRecord(sessionId, data.turn)
+      if (record.userHandled) return
+      // The reader folded or unfolded this Turn by hand (or the kernel applied
+      // its own timing) after the correction: that choice wins until remount.
+      if (turnProcess.open !== appliedOpenRef.current) {
+        record.userHandled = true
+        return
+      }
+    }
+    // The configured policy changed while the row stayed mounted.
+    if (wantOpen !== appliedOpenRef.current) {
+      appliedOpenRef.current = wantOpen
+      turnProcess.setOpen(wantOpen)
+    }
   }, [turnFold, turnClosed, groupPart, turnProcess, data.turn, data.step, sessionId])
   const reasoningHidden = turnProcess !== undefined
     && turnProcess.foldable
