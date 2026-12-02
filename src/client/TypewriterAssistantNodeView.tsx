@@ -135,12 +135,22 @@ export const groupExpansion = {
   clear(): void { wantGroupExpanded.clear() },
   /**
    * Open one header without recording a reader choice or stealing focus.
+   *
+   * The kernel's header handler calls `focus()` on the button, and focus
+   * scrolls its target into view. A correction therefore has to restore the
+   * reading position around the click: with the full-height preference the
+   * step group can be thousands of pixels tall, so a reader parked at the
+   * answer was snapped back to the Turn's process header. Handing focus back
+   * below cannot undo that, because it runs after the scroller already moved.
    * @param header - Group header whose disclosure should open.
    */
   click(header: HTMLButtonElement): void {
     const previous = document.activeElement
+    const port = header.closest<HTMLElement>('[data-conversation-scroll]')
+    const savedTop = port?.scrollTop
     programmaticFoldClick = true
     try { header.click() } finally { programmaticFoldClick = false }
+    if (port !== null && savedTop !== undefined) port.scrollTop = savedTop
     // The kernel's header handler focuses the button; give focus back to
     // wherever the reader had it (typically the composer).
     if (previous instanceof HTMLElement && previous !== header && previous.isConnected) {

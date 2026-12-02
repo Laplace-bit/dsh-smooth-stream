@@ -284,6 +284,8 @@ describe('fold state ownership', () => {
   it('opens the folded step group when the Turn ends expanded', () => {
     // The kernel folds a closed Turn's step group into its header; a
     // configured expansion has to open that local disclosure too.
+    const port = document.createElement('div')
+    port.setAttribute('data-conversation-scroll', '')
     const group = document.createElement('div')
     group.setAttribute('data-chat-turn', '1')
     const headerWrap = document.createElement('div')
@@ -294,8 +296,15 @@ describe('fold state ownership', () => {
     body.setAttribute('data-step-process-body', '')
     group.appendChild(headerWrap)
     group.appendChild(body)
-    document.body.appendChild(group)
-    const clicked = vi.fn()
+    port.appendChild(group)
+    document.body.appendChild(port)
+    port.scrollTop = 1200
+    const clicked = vi.fn(() => {
+      // The kernel's header handler focuses the button, and focus scrolls it
+      // into view. With the full-height preference the group's header can sit
+      // thousands of pixels above a reader parked at the answer.
+      port.scrollTop = 0
+    })
     header.addEventListener('click', clicked)
 
     render(
@@ -312,8 +321,10 @@ describe('fold state ownership', () => {
       />,
     )
     expect(clicked).toHaveBeenCalledTimes(1)
+    // Correcting the fold must not move the reader either.
+    expect(port.scrollTop).toBe(1200)
 
-    group.remove()
+    port.remove()
   })
 
   it('withdraws the expansion intent when the reader folds the group', () => {
