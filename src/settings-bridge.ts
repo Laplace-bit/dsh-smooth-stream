@@ -258,13 +258,17 @@ export function createStreamSettingsScope(
     // Legacy registry seam. `settingsNamespace()` was dropped in 0.1.2, so the
     // rc-era brand is reproduced locally instead of importing a removed symbol.
     const legacy = service as LegacySettingsService
+    // `config` carries volatile fields as their schemastery wrapper on 0.2.x;
+    // the projection helper unwraps them, so the composition base holds the
+    // plain value the legacy registry validates against.
+    const composed = resolveStreamSettings(config)
     const scope = legacy.register(STREAM_SETTINGS_NS as SettingsNamespace, streamSettingsSchema, {
       // The install-time entry config is the composition base, so it resolves
       // *below* the user layer: a stored pick still wins, while "the user never
       // chose" keeps following the overlay (cordis.patch.yml / profile config).
       // Keeping it out of the schema default is what makes those two states
       // distinguishable at all.
-      ...(config.preset === undefined ? {} : { base: { preset: config.preset } }),
+      ...(config.preset === undefined ? {} : { base: { preset: composed.preset } }),
       applies: 'live',
     })
     return {

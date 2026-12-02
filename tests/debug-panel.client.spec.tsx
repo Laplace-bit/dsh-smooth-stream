@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { createSnapshotStore } from '@deepseek-ai/dsh-client-runtime/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DebugPanel, type DebugPanelProps } from '../src/client/DebugPanel.tsx'
 import { debugRuntime, type DebugPanelFace, type DebugRuntimeState } from '../src/client/debugRuntime.ts'

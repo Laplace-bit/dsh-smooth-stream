@@ -30,7 +30,9 @@ export const CHAT_NS = 'smoothStream.chat'
  * dependable Harness owner belong here; anything the Harness already provides
  * must keep coming from the Harness so a language pack can override it.
  */
-export type SmoothStreamChatKey = 'message.think' | 'message.original' | 'image.serviceUnavailable'
+export type SmoothStreamChatKey =
+  | 'message.think' | 'message.original' | 'image.serviceUnavailable'
+  | 'message.stopped' | 'message.unknownBlock' | 'json.truncated'
 
 /** English fallback for {@link SmoothStreamChatKey}. */
 export const chatEn: Record<SmoothStreamChatKey, string> = {
@@ -40,6 +42,10 @@ export const chatEn: Record<SmoothStreamChatKey, string> = {
   // `conversation`), and the plugin interpolates it into a thrown Error, so
   // the raw key must never reach a reader.
   'image.serviceUnavailable': 'Image service unavailable',
+  // Dropped from both Harness namespaces in 0.2.x; the plugin still renders them.
+  'message.stopped': 'Stopped',
+  'message.unknownBlock': 'Block',
+  'json.truncated': 'Truncated ({total} characters)',
 }
 
 /** Simplified Chinese fallback for {@link SmoothStreamChatKey}. */
@@ -47,6 +53,9 @@ export const chatZh: Record<SmoothStreamChatKey, string> = {
   'message.think': '思考',
   'message.original': '原文',
   'image.serviceUnavailable': '图片服务不可用',
+  'message.stopped': '已停止',
+  'message.unknownBlock': '内容块',
+  'json.truncated': '已截断（共 {total} 字符）',
 }
 
 /** Locale keys the card renders. */

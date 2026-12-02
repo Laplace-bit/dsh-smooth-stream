@@ -5,33 +5,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import type { ConnectionRpcHandler, ConnectionRpcHandlerOptions } from '@deepseek-ai/dsh-client-connection'
-import * as DshSettings from '@deepseek-ai/dsh-settings'
-const { SettingsProvider } = DshSettings
-type SettingsNamespace = DshSettings.SettingsNamespace
-const toNs = (ns: string): SettingsNamespace =>
-  typeof (DshSettings as unknown as { settingsNamespace?: (v: string) => SettingsNamespace }).settingsNamespace === 'function'
-    ? (DshSettings as unknown as { settingsNamespace: (v: string) => SettingsNamespace }).settingsNamespace(ns)
-    : (ns as SettingsNamespace)
 import { afterEach, describe, expect, it } from 'vitest'
+import { LegacySettings } from './support/legacy-settings.ts'
 import { STREAM_PACKAGE_NAME, STREAM_PACKAGE_VERSION } from '../src/package-meta.ts'
 import { apply, Config } from '../src/plugin.ts'
 import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../src/settings-api.ts'
 import { STREAM_SETTINGS_NS, DEFAULT_STREAM_SETTINGS } from '../src/settings.ts'
 
-/** In-memory settings provider -- same shape as the Harness's own specs. */
-class MemorySettings extends SettingsProvider {
-  readonly writable = true
-  protected load(): Promise<Record<string, unknown>> { return Promise.resolve({}) }
-  protected persist(_ns: SettingsNamespace, _section: Record<string, unknown>): Promise<void> {
-    return Promise.resolve()
-  }
-}
+/** The legacy settings registry this spec mounts in place of the kernel's. */
+const settingsOf = (ctx: Context): LegacySettings => ctx.settings as unknown as LegacySettings
 
 interface RpcRegistration {
   channel: string
-  handler: ConnectionRpcHandler
-  options: ConnectionRpcHandlerOptions
+  /** Registered endpoint handler; 0.2.x calls it with a caller peer this Host spec omits. */
+  handler: (endpoint: string, payload: unknown, signal: AbortSignal, peer?: unknown) => Promise<unknown>
+  options: Record<string, unknown>
 }
 
 const tempProfiles = new Set<string>()
@@ -65,13 +53,17 @@ async function mountHost(baseUrl: string, config?: Record<string, unknown>): Pro
   let removeCalls = 0
   ctx.provide('connection', {
     rpc: {
-      handle(channel: string, handler: ConnectionRpcHandler, options: ConnectionRpcHandlerOptions): () => Promise<void> {
+      handle(
+        channel: string,
+        handler: RpcRegistration['handler'],
+        options: Record<string, unknown>,
+      ): () => Promise<void> {
         registration = { channel, handler, options }
         return async () => { removeCalls += 1 }
       },
     },
   } as never)
-  await ctx.plugin(MemorySettings).await()
+  await ctx.plugin(LegacySettings).await()
   const fiber = config === undefined
     ? ctx.plugin({ apply, Config })
     : ctx.plugin({ apply, Config }, config as never)
@@ -95,7 +87,7 @@ describe('smooth-stream host settings', () => {
     for (const logarithmicFade of ['false', null, 0]) {
       expect(await registration.handler(STREAM_SETTINGS_RPC.write, { ...base, logarithmicFade }, signal())).toMatchObject({ ok: false })
     }
-    expect(ctx.settings.get(toNs(STREAM_SETTINGS_NS))).toMatchObject({ logarithmicFade: false })
+    expect(settingsOf(ctx).get(STREAM_SETTINGS_NS)).toMatchObject({ logarithmicFade: false })
     await fiber.dispose()
   })
   it('resolves the installed preset below the user layer', async () => {
@@ -103,11 +95,11 @@ describe('smooth-stream host settings', () => {
       profileBaseUrl(`link:${process.cwd()}`),
       { preset: 'balanced' },
     )
-    const ns = toNs(STREAM_SETTINGS_NS)
+    const ns = STREAM_SETTINGS_NS
 
     // Nothing stored by the user: the overlay's preset is the resolved value,
     // so the renderer follows cordis.patch.yml instead of the schema default.
-    expect(ctx.settings.get(ns)).toMatchObject({ preset: 'balanced' })
+    expect(settingsOf(ctx).get(ns)).toMatchObject({ preset: 'balanced' })
     const initial = await registration.handler(STREAM_SETTINGS_RPC.read, {}, signal())
     expect(initial).toMatchObject({ ok: true, value: { preset: 'balanced' } })
 
@@ -119,7 +111,7 @@ describe('smooth-stream host settings', () => {
       preset: 'realtime',
     }, signal())
     expect(updated).toMatchObject({ ok: true, value: { preset: 'realtime' } })
-    expect(ctx.settings.get(ns)).toMatchObject({ preset: 'realtime' })
+    expect(settingsOf(ctx).get(ns)).toMatchObject({ preset: 'realtime' })
 
     await fiber.dispose()
   })
@@ -132,24 +124,24 @@ describe('smooth-stream host settings', () => {
 
   it('registers the namespace with the default and disposes it with the fiber', async () => {
     const ctx = new Context()
-    await ctx.plugin(MemorySettings).await()
+  await ctx.plugin(LegacySettings).await()
     const fiber = ctx.plugin({ apply, Config })
     await fiber.await()
 
-    const ns = toNs(STREAM_SETTINGS_NS)
-    expect(ctx.settings.get(ns)).toEqual(DEFAULT_STREAM_SETTINGS)
+    const ns = STREAM_SETTINGS_NS
+    expect(settingsOf(ctx).get(ns)).toEqual(DEFAULT_STREAM_SETTINGS)
 
-    await ctx.settings.update(ns, { enabled: false, thinkRunning: 'collapsed' })
-    expect(ctx.settings.get(ns)).toEqual({
+    await settingsOf(ctx).update(ns, { enabled: false, thinkRunning: 'collapsed' })
+    expect(settingsOf(ctx).get(ns)).toEqual({
       ...DEFAULT_STREAM_SETTINGS,
       enabled: false,
       thinkRunning: 'collapsed',
     })
 
-    await expect(ctx.settings.update(ns, { thinkRunning: 'nope' })).rejects.toThrow()
+    await expect(settingsOf(ctx).update(ns, { thinkRunning: 'nope' })).rejects.toThrow()
 
     await fiber.dispose()
-    expect(ctx.settings.describe().map(row => row.ns)).not.toContain(ns)
+    expect(settingsOf(ctx).describe().map(row => row.ns)).not.toContain(ns)
   })
 
   it('serves the durable setting over a loopback-only plugin RPC', async () => {
@@ -183,7 +175,7 @@ describe('smooth-stream host settings', () => {
       signal(),
     )
       expect(updated).toMatchObject({ ok: true, value: { enabled: false, controlScroll: true, thinkRunning: 'collapsed' } })
-    expect(ctx.settings.get(toNs(STREAM_SETTINGS_NS))).toEqual({
+    expect(settingsOf(ctx).get(STREAM_SETTINGS_NS)).toEqual({
       ...DEFAULT_STREAM_SETTINGS,
       enabled: false,
       controlScroll: true,
@@ -206,7 +198,7 @@ describe('smooth-stream host settings', () => {
       ok: true,
       value: { debugEnabled: true, tuning: { springDamping: 31 } },
     })
-    expect(ctx.settings.get(toNs(STREAM_SETTINGS_NS))).toMatchObject({
+    expect(settingsOf(ctx).get(STREAM_SETTINGS_NS)).toMatchObject({
       debugEnabled: true,
       debugTuning: { springDamping: 31 },
     })
@@ -223,7 +215,7 @@ describe('smooth-stream host settings', () => {
       signal(),
     )
     expect(atomicUpdated).toMatchObject({ ok: true, value: { enabled: true, thinkRunning: 'expanded' } })
-    expect(ctx.settings.get(toNs(STREAM_SETTINGS_NS))).toMatchObject({
+    expect(settingsOf(ctx).get(STREAM_SETTINGS_NS)).toMatchObject({
       enabled: true,
       thinkRunning: 'expanded',
       debugEnabled: false,
@@ -236,7 +228,7 @@ describe('smooth-stream host settings', () => {
       signal(),
     )
     expect(partialDebug).toMatchObject({ ok: false, error: { code: 'settings-rejected' } })
-    expect(ctx.settings.get(toNs(STREAM_SETTINGS_NS))).toMatchObject({
+    expect(settingsOf(ctx).get(STREAM_SETTINGS_NS)).toMatchObject({
       enabled: true,
       thinkRunning: 'expanded',
       debugEnabled: false,

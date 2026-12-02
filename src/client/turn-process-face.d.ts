@@ -13,7 +13,7 @@ export interface TurnProcessOwnerFace {
   readonly spec: { readonly answerStep: number | null, readonly inlineReasoning: boolean }
   /** Whether this node's process content may fold (turn closed + compact mode). */
   readonly foldable: boolean
-  /** Current fold state, persisted by the Host across sessions. */
+  /** Current fold state, owned by the Host's per-Session chat store. */
   readonly open: boolean
   /** Fold or unfold from the renderer side (summary click, find-in-page reveal). */
   setOpen(open: boolean): void

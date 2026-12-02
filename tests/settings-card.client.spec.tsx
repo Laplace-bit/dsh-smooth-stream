@@ -4,9 +4,10 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { Context } from '@deepseek-ai/cordis'
-import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
+import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { legacyEntries } from './support/legacy-slots.ts'
 import { apply, inject } from '../src/client/index.ts'
 import { SmoothStreamCard, type SmoothStreamCardProps } from '../src/client/SmoothStreamCard.tsx'
 import type { SmoothStreamCardFace } from '../src/client/smooth-stream-card-controller.ts'
@@ -178,7 +179,7 @@ function declareCardSlot(slots: SlotRegistry): () => void {
 }
 
 function cardFace(slots: SlotRegistry): SmoothStreamCardFace {
-  const entry = slots.entries('settings.plugin.item')[0]
+  const entry = legacyEntries(slots, 'settings.plugin.item')[0]
   if (entry === undefined) throw new Error('smooth-stream card was not registered')
   return (entry.inject as unknown as () => SmoothStreamCardFace)()
 }
@@ -256,7 +257,7 @@ describe('smooth-stream settings card', () => {
     } as never, () => null)
     await ctx.plugin({ inject: [...inject], apply }).await()
 
-    expect(slots.entries('settings.plugin.item').map(entry => entry.options.key))
+    expect(legacyEntries(slots, 'settings.plugin.item').map(entry => entry.options.key))
       .toEqual(['smooth-stream'])
   })
 
@@ -265,7 +266,7 @@ describe('smooth-stream settings card', () => {
     declareCardSlot(slots)
     await ctx.plugin({ inject: [...inject], apply }).await()
 
-    expect(slots.entries('settings.plugin.item').map(entry => ({
+    expect(legacyEntries(slots, 'settings.plugin.item').map(entry => ({
       id: entry.options.id,
       key: entry.options.key,
     }))).toEqual([{ id: 'smooth-stream', key: 'smooth-stream' }])
@@ -677,7 +678,7 @@ describe('smooth-stream settings card', () => {
     declareCardSlot(slots)
 
     await vi.waitFor(() => {
-      expect(slots.entries('settings.plugin.item').map(entry => entry.options.id))
+      expect(legacyEntries(slots, 'settings.plugin.item').map(entry => entry.options.id))
         .toEqual(['smooth-stream'])
     })
   })

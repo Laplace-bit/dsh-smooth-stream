@@ -347,12 +347,6 @@
       "@deepseek-ai/dsh-client-modules": [
         "../deepseek-harness/packages/client/modules/src"
       ],
-      "@deepseek-ai/dsh-client-runtime": [
-        "../deepseek-harness/packages/client/runtime/src"
-      ],
-      "@deepseek-ai/dsh-client-runtime/client": [
-        "../deepseek-harness/packages/client/runtime/src/client"
-      ],
       "@deepseek-ai/dsh-cordis-client-runner": [
         "../deepseek-harness/packages/extensions/cordis-client-runner/src"
       ],
@@ -421,9 +415,6 @@
       ],
       "@deepseek-ai/dsh-client-ui-subagent": [
         "../deepseek-harness/packages/client/ui-subagent/src"
-      ],
-      "@deepseek-ai/dsh-client-ui-settings-plugins": [
-        "../deepseek-harness/packages/client/ui-settings-plugins/src"
       ],
       "@deepseek-ai/dsh-client-ui-jobs": [
         "../deepseek-harness/packages/client/ui-jobs/src"

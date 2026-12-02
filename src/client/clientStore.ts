@@ -11,7 +11,12 @@
  * DSH Desktop 2.0.4 / kernel 0.1.2-alpha.1).
  */
 
-type ClientRuntimeClient = typeof import('@deepseek-ai/dsh-client-runtime/client')
+/**
+ * The store face of the kernel. 0.1.2 split it out of
+ * `@deepseek-ai/dsh-client-runtime` into this package, and 0.1.0/0.1.1 keep it
+ * on the retired runtime face, which the probe below still asks for by name.
+ */
+type StoreModule = typeof import('@deepseek-ai/dsh-client-store')
 
 export interface SnapshotStoreLike<T> {
   getSnapshot(): T
@@ -69,18 +74,18 @@ function pickRequire(): NodeRequire | null {
   return null
 }
 
-let clientStore: Partial<ClientRuntimeClient> | undefined
+let clientStore: Partial<StoreModule> | undefined
 
 try {
   const req = pickRequire()
   if (req !== null) {
     try {
       // 0.1.2+ seeds the split store package directly into the module table.
-      clientStore = req('@deepseek-ai/dsh-client-store') as ClientRuntimeClient
+      clientStore = req('@deepseek-ai/dsh-client-store') as StoreModule
     } catch {
       try {
         // ≤ 0.1.1 owns the store engine on the client-runtime client face.
-        clientStore = req('@deepseek-ai/dsh-client-runtime/client') as ClientRuntimeClient
+        clientStore = req('@deepseek-ai/dsh-client-runtime/client') as StoreModule
       } catch {
         // Fallback below
       }

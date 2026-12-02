@@ -7,9 +7,9 @@
  * (`--dsh-content-font-size`) and derived by its theme stylesheet
  * (`--dsh-content-font-delta: calc(size - 14px)`,
  * `--dsh-content-font-size-secondary`, `--dsh-content-font-delta-secondary`).
- * No package in the pinned 0.1.0-rc.6 dependency tree assigns any of them -
- * rc.6 has neither the layout nor the theme plugin - and rc.6's own assistant
- * root is a hard `16px/28px`.
+ * No package in the legacy 0.1.0-rc.6 tree assigns any of them - that
+ * generation has neither the layout nor the theme plugin - and its own
+ * assistant root is a hard `16px/28px`.
  *
  * So the fallback has to be rc.6's value, not 14px: `var(size, 16px)` with
  * `calc(24px + var(delta, 4px))` yields 16px/28px on rc.6 (matching its root)

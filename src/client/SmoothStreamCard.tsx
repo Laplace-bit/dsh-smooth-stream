@@ -15,16 +15,28 @@
  */
 
 import { useState } from 'react'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type {} from '@deepseek-ai/dsh-client-ui-settings-plugins/client'
+import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconChevronDown, IconRefresh } from './harnessIcons.ts'
 import type { SmoothStreamLocaleKey } from './locales.ts'
 import type { SmoothStreamCardFace } from './smooth-stream-card-controller.ts'
 import css from './SmoothStreamCard.module.css'
 
+/**
+ * Owner props both configuration faces pass: the 0.1.x Settings card
+ * (`settings.plugin.item`) and the 0.1.7+/0.2.x Plugins page
+ * (`plugins.bundle.config`). Named structurally instead of through a slot key
+ * so one source compiles against either kernel's typings.
+ */
+interface ConfigSeatProps {
+  /** Face the host asks for; the Plugins page passes `summary` or `page`. */
+  view?: string
+  /** Host-owned configuration form bound on the Plugins page face. */
+  form?: unknown
+}
+
 /** Props the renderer binds for the smooth-stream card. */
 export type SmoothStreamCardProps =
-  PropsRuntime<'settings.plugin.item'>
+  ConfigSeatProps
   & PropsLocale<'settings.smoothStream'>
   & InjectFace<SmoothStreamCardFace>
   & {

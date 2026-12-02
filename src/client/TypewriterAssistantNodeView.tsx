@@ -1,10 +1,15 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react'
 import { JsonBlock, MarkdownText, ImageGallery } from './primitives-compat.tsx'
-import type { ImageLoader, MessageImageLabels } from '@deepseek-ai/dsh-client-ui-attachment'
-import type { ChatNodeViewProps, TurnTailOwnerProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { MessageImageLabels, MessageImageLoader } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
+import type {
+  ChatFileMentions, ChatNodeViewProps, TurnTailOwnerProps,
+} from '@deepseek-ai/dsh-client-ui-chat/client'
 import { belongsToFlowPart } from './flowPart.ts'
 import { AnimatedDisclosure } from './AnimatedDisclosure.tsx'
 import { IconThink } from './harnessIcons.ts'
+import type { SmoothStreamChatKey } from './locales.ts'
+import type { TurnProcessOwnerFace } from './turn-process-face.d.ts'
 import { notifyFollowCommit } from './teleprompterGlide.ts'
 import { useSmoothStreamContent, type StreamSmoothingPreset } from './useSmoothStreamContent.ts'
 import { useFpsGuard } from './useFpsGuard.ts'
@@ -22,8 +27,162 @@ import {
 import { DEFAULT_STREAM_SETTINGS, type StreamMotionPreference } from '../settings.ts'
 import css from './TypewriterAssistantNodeView.module.css'
 
-type AssistantProps = ChatNodeViewProps<'assistant-step'>
+type AssistantProps = Omit<ChatNodeViewProps<'assistant-step'>, 't' | 'turnProcess'> & {
+  /**
+   * 0.2.x composes the seat's translator from the `conversation` namespace;
+   * the renderer layers `chat` and its own dictionary behind it for the keys
+   * the Harness stopped publishing.
+   */
+  t: TranslateNS<'conversation'> & ((key: SmoothStreamChatKey, params?: Record<string, unknown>) => string)
+  /**
+   * Turn-process fold seat. 0.2.x types `spec` with the full projection while
+   * this renderer reads only the answer anchor and the reasoning flag, so the
+   * narrow face is declared once here for both kernels.
+   */
+  turnProcess?: TurnProcessOwnerFace | undefined
+  /**
+   * Closing-turn file-mention resolver. 0.1.x declared it on the seat props;
+   * 0.2.x declares it through `ChatFileMentions` instead.
+   */
+  fileMentions?: ((owner: TurnTailOwnerProps) => ReturnType<ChatFileMentions['forClosing']> | undefined) | undefined
+  /**
+   * Current Session identity, delivered by the session-scoped Chat seat on
+   * 0.2.x. The fold override is recorded per Session and Turn; older seats
+   * omit it and keep the per-mounted-row fallback.
+   */
+  sessionId?: string | undefined
+}
 type MarkdownProps = Pick<ComponentProps<typeof MarkdownText>, 'labels' | 'fileMentions' | 'text'>
+
+/** One Session/Turn pair's recorded fold decision. */
+interface TurnFoldRecord {
+  /**
+   * The fold changed while this row stayed mounted, so the reader (or the
+   * kernel's own next-input timing) overrode the configured choice. A later
+   * remount must not take that decision back.
+   */
+  userHandled: boolean
+}
+
+/**
+ * Fold decisions recorded per Session and Turn.
+ *
+ * The fold seat exposes only the final `open` value, so a renderer cannot
+ * tell a saved choice from the kernel's temporary default, and the kernel's
+ * transient open state can be rebuilt when a scroll pages in history. The
+ * record therefore does not mean "applied once, forever": a row that remounts
+ * corrects the Turn again unless the reader changed it by hand. Without a
+ * Session identity (0.1.x seats) the renderer keeps its per-mounted-row ref.
+ */
+const APPLIED_SESSIONS_LIMIT = 256
+const appliedTurnOverrides = new Map<string, Map<number, TurnFoldRecord>>()
+
+/**
+ * Session whose rendered Turn currently owns the DOM; the client entry's
+ * observer cannot see Session identity any other way. The GUI renders one
+ * Session at a time, so the most recently rendered row is accurate there;
+ * side-by-side Sessions would need a Session-scoped DOM boundary instead.
+ */
+let currentSessionId: string | undefined
+
+/**
+ * Step groups the renderer wants open, keyed by Session and Turn. The
+ * assistant row that closes a Turn may already be unmounted when the kernel
+ * folds the group, so the client entry reads this intent from the DOM
+ * instead of relying on that row's effect. Session scoping keeps turn
+ * numbers from leaking across conversations.
+ */
+const wantGroupExpanded = new Map<string, Set<number>>()
+
+/** True while a correction clicks a group header itself. */
+let programmaticFoldClick = false
+
+/** View of the wanted-expansion intent for the client entry's DOM observer. */
+export const groupExpansion = {
+  /** @param turn - Turn number within the current Session. */
+  wants(turn: number): boolean {
+    return currentSessionId !== undefined && wantGroupExpanded.get(currentSessionId)?.has(turn) === true
+  },
+  /**
+   * Record that this Session's Turn should keep its step group open.
+   * @param sessionId - identity of the Session rendering the Turn.
+   * @param turn - Turn number within that Session.
+   */
+  want(sessionId: string, turn: number): void {
+    currentSessionId = sessionId
+    let turns = wantGroupExpanded.get(sessionId)
+    if (turns === undefined) {
+      turns = new Set()
+      wantGroupExpanded.set(sessionId, turns)
+      while (wantGroupExpanded.size > APPLIED_SESSIONS_LIMIT) {
+        const oldest = wantGroupExpanded.keys().next().value
+        if (oldest === undefined) break
+        wantGroupExpanded.delete(oldest)
+      }
+    }
+    turns.add(turn)
+  },
+  /**
+   * Withdraw the intent, e.g. after a reader fold or a policy change.
+   * @param sessionId - identity of the Session, when known.
+   * @param turn - Turn number within that Session.
+   */
+  withdraw(sessionId: string | undefined, turn: number): void {
+    if (sessionId === undefined) return
+    wantGroupExpanded.get(sessionId)?.delete(turn)
+  },
+  /** Drop every recorded intent, e.g. when the takeover is disabled. */
+  clear(): void { wantGroupExpanded.clear() },
+  /**
+   * Open one header without recording a reader choice or stealing focus.
+   *
+   * The kernel's header handler calls `focus()` on the button, and focus
+   * scrolls its target into view. A correction therefore has to restore the
+   * reading position around the click: with the full-height preference the
+   * step group can be thousands of pixels tall, so a reader parked at the
+   * answer was snapped back to the Turn's process header. Handing focus back
+   * below cannot undo that, because it runs after the scroller already moved.
+   * @param header - Group header whose disclosure should open.
+   */
+  click(header: HTMLButtonElement): void {
+    const previous = document.activeElement
+    const port = header.closest<HTMLElement>('[data-conversation-scroll]')
+    const savedTop = port?.scrollTop
+    programmaticFoldClick = true
+    try { header.click() } finally { programmaticFoldClick = false }
+    if (port !== null && savedTop !== undefined) port.scrollTop = savedTop
+    // The kernel's header handler focuses the button; give focus back to
+    // wherever the reader had it (typically the composer).
+    if (previous instanceof HTMLElement && previous !== header && previous.isConnected) {
+      previous.focus({ preventScroll: true })
+    }
+  },
+}
+
+/**
+ * Read or create the record for one Session/Turn pair.
+ * @param sessionId - identity of the Session rendering the Turn.
+ * @param turn - Turn number within that Session.
+ * @returns The mutable record for that pair.
+ */
+function turnFoldRecord(sessionId: string, turn: number): TurnFoldRecord {
+  let perTurn = appliedTurnOverrides.get(sessionId)
+  if (perTurn === undefined) {
+    perTurn = new Map()
+    appliedTurnOverrides.set(sessionId, perTurn)
+    while (appliedTurnOverrides.size > APPLIED_SESSIONS_LIMIT) {
+      const oldest = appliedTurnOverrides.keys().next().value
+      if (oldest === undefined) break
+      appliedTurnOverrides.delete(oldest)
+    }
+  }
+  let record = perTurn.get(turn)
+  if (record === undefined) {
+    record = { userHandled: false }
+    perTurn.set(turn, record)
+  }
+  return record
+}
 
 /**
  * Kernel seat for one expanded reasoning body. The takeover never names the
@@ -399,7 +558,7 @@ function imageLabels(t: AssistantProps['t']): MessageImageLabels {
 function useSearchableHidden(
   hidden: boolean,
   reveal: () => void,
-): RefObject<HTMLDivElement> {
+): RefObject<HTMLDivElement | null> {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const element = ref.current
@@ -849,6 +1008,7 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   controlScroll = true,
   motionPreference = DEFAULT_STREAM_SETTINGS.motionPreference,
   node,
+  sessionId,
   groupPart,
   useTurnData,
   openFile,
@@ -920,10 +1080,48 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   // Turn itself to close: an intermediate step settling is not a closed Turn.
   const turnClosed = (node.location.kind === 'turn' || node.location.kind === 'step')
     && node.location.turn.status === 'closed'
-  // One override per Turn and per mounted answer row: the answer is saved the
-  // first time this closed Turn is foldable, and a later manual fold is never
-  // taken back while the row stays mounted.
-  const syncedTurnRef = useRef<number | null>(null)
+  // One override per Turn and Session, re-corrected on every mount: the kernel
+  // keeps the fold only as transient view state, so a row that remounts after
+  // a scroll may find the Turn folded again and must restore the configured
+  // choice. A fold the reader changes while the row stays mounted is left
+  // alone, and recorded so a later remount does not take it back. Seats
+  // without a Session identity fall back to the per-mounted-row rule.
+  const correctedTurnRef = useRef<number | null>(null)
+  // A click inside this Turn's process group is the reader's own fold choice.
+  // The kernel keeps that as local group state and never writes it back to the
+  // fold store, so the record is the only way to stop re-correcting it.
+  useEffect(() => {
+    if (sessionId === undefined) return
+    const markHandled = (event: MouseEvent): void => {
+      // The correction's own clicks are not reader choices.
+      if (programmaticFoldClick) return
+      const target = event.target
+      if (!(target instanceof Element)) return
+      const group = target.closest('[data-chat-turn]')
+      if (group === null || Number(group.getAttribute('data-chat-turn')) !== data.turn) return
+      // Only a process/Turn disclosure toggle is a fold choice; copying code
+      // or following a link inside the body must not lock the Turn.
+      const toggle = target.closest('button[aria-expanded]')
+      if (toggle === null || toggle.closest('[data-step-process-body]') !== null) return
+      turnFoldRecord(sessionId, data.turn).userHandled = true
+      groupExpansion.withdraw(sessionId, data.turn)
+    }
+    // Find-in-page and focus protection reveal a hidden process row; that is
+    // reader intent too, and must survive the collapse correction.
+    const markReveal = (event: Event): void => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (target.closest(`[data-chat-turn="${data.turn}"]`) === null) return
+      turnFoldRecord(sessionId, data.turn).userHandled = true
+      groupExpansion.withdraw(sessionId, data.turn)
+    }
+    document.addEventListener('click', markHandled, true)
+    document.addEventListener('beforematch', markReveal, true)
+    return () => {
+      document.removeEventListener('click', markHandled, true)
+      document.removeEventListener('beforematch', markReveal, true)
+    }
+  }, [sessionId, data.turn])
   useLayoutEffect(() => {
     if (turnFold === 'follow' || !turnClosed) return
     // A split kernel renders one answer step as a reasoning row and a response
@@ -934,12 +1132,39 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     // A sibling row of the same Turn (an earlier step added by a historical
     // page) must not answer either.
     if (data.step !== (turnProcess.spec.answerStep ?? 0)) return
-    if (syncedTurnRef.current === data.turn) return
-    syncedTurnRef.current = data.turn
-    // Always save, even when `open` already matches: an unstored open is the
-    // kernel's temporary default, which the next input may fold back.
-    turnProcess.setOpen(turnFold === 'expanded')
-  }, [turnFold, turnClosed, groupPart, turnProcess, data.turn, data.step])
+    const wantOpen = turnFold === 'expanded'
+    if (sessionId === undefined) {
+      // 0.1.x seats have no Session identity: one write per mounted row.
+      if (correctedTurnRef.current === data.turn) return
+      correctedTurnRef.current = data.turn
+      turnProcess.setOpen(wantOpen)
+      return
+    }
+    // The kernel keeps the fold only as transient view state: scrolling,
+    // paging history in, or its own next-input timing can drop it without
+    // any reader action. Correct every time until the reader clicks this Turn.
+    const record = turnFoldRecord(sessionId, data.turn)
+    if (record.userHandled) {
+      groupExpansion.withdraw(sessionId, data.turn)
+      return
+    }
+    if (wantOpen) groupExpansion.want(sessionId, data.turn)
+    else groupExpansion.withdraw(sessionId, data.turn)
+    if (turnProcess.open !== wantOpen) turnProcess.setOpen(wantOpen)
+    // The kernel also folds this Turn's step group into its header when the
+    // Turn closes; that disclosure is local group state with no owner prop.
+    // To honour a configured expansion the renderer opens it with a
+    // programmatic click, which the listener above ignores (not trusted).
+    if (wantOpen && currentSessionId === sessionId) {
+      for (const group of document.querySelectorAll(`[data-chat-turn="${data.turn}"]`)) {
+        const body = group.querySelector('[data-step-process-body]')
+        const header = body?.parentElement?.querySelector('button[aria-expanded]')
+        if (header instanceof HTMLButtonElement && header.getAttribute('aria-expanded') === 'false') {
+          groupExpansion.click(header)
+        }
+      }
+    }
+  }, [turnFold, turnClosed, groupPart, turnProcess, data.turn, data.step, sessionId])
   const reasoningHidden = turnProcess !== undefined
     && turnProcess.foldable
     && turnProcess.spec.answerStep === data.step
@@ -995,14 +1220,14 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     && tail?.closing?.finalNode.seq === data.finalNode.seq
   const eager = streaming || isLatest
   const mentions = useMemo(
-    () => owner === undefined ? undefined : fileMentions(owner),
+    () => owner === undefined ? undefined : fileMentions?.(owner),
     [fileMentions, owner],
   )
   const markdownLabels = useMemo(() => ({
     code: { copyLabel: t('copy'), copiedLabel: t('copied') },
     footnotes: t('markdown.footnotes'),
   }), [t])
-  const imageLoader: ImageLoader = loadImage ?? (async () => {
+  const imageLoader: MessageImageLoader = loadImage ?? (async () => {
     throw new Error(t('image.serviceUnavailable'))
   })
   const hasVisible = streaming

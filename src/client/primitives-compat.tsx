@@ -21,7 +21,6 @@ import * as attachmentModule from '@deepseek-ai/dsh-client-ui-attachment'
 import * as primitivesModule from '@deepseek-ai/dsh-client-ui-primitives'
 
 type Primitives = typeof import('@deepseek-ai/dsh-client-ui-primitives')
-type Attachment = typeof import('@deepseek-ai/dsh-client-ui-attachment')
 
 /** Runtime view over one client module table entry. */
 type ModuleTable = Record<string, unknown>
@@ -77,7 +76,7 @@ export const Tooltip = (
 
 export const ImageGallery = (
   isRenderable(attachment.ImageGallery) ? attachment.ImageGallery : NullBlock
-) as unknown as Attachment['ImageGallery']
+) as unknown as ComponentType<Record<string, unknown>>
 
 /** Clipboard write with a `navigator.clipboard` fallback for older shapes. */
 async function fallbackWriteClipboard(text: string): Promise<boolean> {
