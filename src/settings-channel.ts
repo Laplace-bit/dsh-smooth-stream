@@ -3,10 +3,12 @@
  *
  * The documented path is `connection.rpc.handle()`, and it is tried first: that
  * service owns the channel's trust policy and its physical route. Some shipped
- * kernel generations resolve `webServer` from inside that service through a
- * Context that never injected it, so the call throws
- * (`cannot get property "webServer" without inject`) and the channel is never
- * mounted — the browser then reports the settings card as unreachable.
+ * kernel generations — `dsh` 0.2.2-rc.1 among them — resolve `webServer` from
+ * the Connection provider's own fiber, which never injects it, so it throws
+ * (`cannot get property "webServer" without inject`) even though the caller
+ * injected both services. That is a kernel capability gap, not a caller error,
+ * and it does not prevent the channel from mounting: the direct route below
+ * carries the same fence.
  *
  * When the service call fails, this module mounts the same absolute channel
  * prefix directly on `webServer`, behind the connection service's own request
@@ -101,15 +103,31 @@ function tryServiceChannel(
     if (typeof release !== 'function') return undefined
     return () => { void (release as () => unknown)() }
   } catch (error) {
-    // A kernel that cannot resolve `webServer` inside the service throws here;
-    // the direct route below keeps the card reachable on that kernel.
-    console.warn(
-      `[dsh-smooth-stream] connection.rpc.handle() could not mount ${channel}; `
-      + 'falling back to a directly registered route',
-      error,
-    )
+    if (!isKernelChannelGap(error)) {
+      console.warn(
+        `[dsh-smooth-stream] connection.rpc.handle() could not mount ${channel}; `
+        + 'falling back to a directly registered route',
+        error,
+      )
+    }
     return undefined
   }
+}
+
+/**
+ * Whether a failed `connection.rpc.handle()` is the known kernel limitation
+ * rather than a real registration failure.
+ *
+ * `dsh` 0.2.2-rc.1 builds the service from a fiber that injects only
+ * `credentials`, then reads `webServer` through the service's definition
+ * Context. Every caller therefore sees the same error no matter what it
+ * injected; the fenced direct route is the intended replacement. Reporting it
+ * as an error would only repeat that kernel gap on every boot.
+ * @param error - the value thrown by the service call.
+ */
+function isKernelChannelGap(error: unknown): boolean {
+  return error instanceof Error
+    && error.message.includes('cannot get property "webServer" without inject')
 }
 
 /**

@@ -14,7 +14,7 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import * as DshSettings from '@deepseek-ai/dsh-settings'
 const { SettingsProvider } = DshSettings
 type SettingsNamespace = DshSettings.SettingsNamespace
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { STREAM_PACKAGE_VERSION } from '../src/package-meta.ts'
 import { apply, Config } from '../src/plugin.ts'
 import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../src/settings-api.ts'
@@ -294,5 +294,114 @@ describe('smooth-stream settings channel on dsh 0.2.x', () => {
     const host = await mountHost02(undefined, false)
     mounted.push(host.dispose)
     expect(host.routes).toEqual([])
+  })
+})
+
+/** Web server provided by its own fiber, as the shipped Web composition does. */
+class SiblingWebServer extends Service {
+  readonly routes: WebRoute[] = []
+
+  constructor(ctx: Context) {
+    super(ctx, 'webServer')
+  }
+
+  register(route: WebRoute): () => void {
+    this.routes.push(route)
+    return () => {
+      const index = this.routes.indexOf(route)
+      if (index >= 0) this.routes.splice(index, 1)
+    }
+  }
+
+  tapIndex(): () => void { return () => {} }
+}
+
+/**
+ * Connection shaped like `dsh` 0.2.2-rc.1: the service resolves `webServer`
+ * from its
+ * own definition Context, which injects only `credentials`. A caller cannot
+ * make this work by injecting `webServer` itself, so the plugin must fall back
+ * without treating the kernel gap as a failure.
+ */
+class KernelGapConnection extends Service {
+  attempts = 0
+
+  constructor(ctx: Context) {
+    super(ctx, 'connection')
+  }
+
+  get rpc() {
+    const owner = this.ctx
+    return {
+      handle: (channel: string) => {
+        this.attempts += 1
+        const webServer = (owner as unknown as { webServer: SiblingWebServer }).webServer
+        return owner.effect(
+          () => webServer.register({ kind: 'prefix', path: channel, handler: async () => {} }),
+          'test: kernel gap channel',
+        )
+      },
+    }
+  }
+
+  requestRejection(): undefined { return undefined }
+}
+
+describe('smooth-stream settings channel on a provider-fiber kernel', () => {
+  afterEach(async () => {
+    for (const dispose of mounted.splice(0)) await dispose()
+    vi.restoreAllMocks()
+  })
+
+  it('falls back quietly when connection resolves webServer from its own fiber', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const ctx = new Context()
+    ctx.baseUrl = `${pathToFileURL(process.cwd()).href}/`
+    ctx.provide('settings', { settings: {} } as never)
+    ctx.plugin({ apply: (webCtx: Context) => { new SiblingWebServer(webCtx) } })
+    const connectionFiber = ctx.plugin({ apply: (connectionCtx: Context) => { new KernelGapConnection(connectionCtx) } })
+    await connectionFiber.await()
+    const connection = ctx.get('connection') as unknown as KernelGapConnection
+    const fiber = ctx.plugin({ apply, Config })
+    await fiber.await()
+    mounted.push(() => fiber.dispose())
+
+    // The service call failed exactly like the kernel does, and the plugin did
+    // not report that capability gap as an error.
+    expect(connection.attempts).toBe(1)
+    expect(warn).not.toHaveBeenCalled()
+
+    const webServer = ctx.get('webServer') as unknown as SiblingWebServer
+    const route = webServer.routes.find(candidate => candidate.path === STREAM_SETTINGS_RPC_CHANNEL)
+    expect(route).toMatchObject({ kind: 'prefix', path: STREAM_SETTINGS_RPC_CHANNEL })
+
+    const read = await call(route as WebRoute, STREAM_SETTINGS_RPC.read, {})
+    expect(read.status).toBe(200)
+    expect(JSON.parse(read.body)).toMatchObject({ result: { ok: true, value: { enabled: true } } })
+  })
+
+  it('still reports a real registration failure instead of swallowing it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const ctx = new Context()
+    ctx.baseUrl = `${pathToFileURL(process.cwd()).href}/`
+    ctx.provide('settings', { settings: {} } as never)
+    ctx.plugin({ apply: (webCtx: Context) => { new SiblingWebServer(webCtx) } })
+    class BrokenConnection extends Service {
+      constructor(connectionCtx: Context) { super(connectionCtx, 'connection') }
+      get rpc() {
+        return { handle: () => { throw new Error('channel policy rejected the registration') } }
+      }
+      requestRejection(): undefined { return undefined }
+    }
+    const connectionFiber = ctx.plugin({ apply: (connectionCtx: Context) => { new BrokenConnection(connectionCtx) } })
+    await connectionFiber.await()
+    const fiber = ctx.plugin({ apply, Config })
+    await fiber.await()
+    mounted.push(() => fiber.dispose())
+
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn.mock.calls[0]?.[0]).toContain('falling back to a directly registered route')
+    const webServer = ctx.get('webServer') as unknown as SiblingWebServer
+    expect(webServer.routes.some(candidate => candidate.path === STREAM_SETTINGS_RPC_CHANNEL)).toBe(true)
   })
 })
