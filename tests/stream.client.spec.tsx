@@ -139,11 +139,13 @@ function SmoothProbe({
 
 function FollowProbe({
   active = true,
+  predictive = true,
   controlScroll = true,
   speedCps = FOLLOW_SPEED_REF_CPS,
   revealScaleRef,
 }: {
   active?: boolean
+  predictive?: boolean
   controlScroll?: boolean
   speedCps?: number
   revealScaleRef?: { current: number }
@@ -151,7 +153,7 @@ function FollowProbe({
   const rootRef = useRef<HTMLDivElement>(null)
   const speedCpsRef = useRef(speedCps)
   speedCpsRef.current = speedCps
-  useConversationFollow(rootRef, active, speedCpsRef, revealScaleRef, true, false, undefined, undefined, undefined, undefined, controlScroll)
+  useConversationFollow(rootRef, active, speedCpsRef, revealScaleRef, predictive, false, undefined, undefined, undefined, undefined, controlScroll)
   return <div ref={rootRef} data-chat-transcript>Streaming response</div>
 }
 
@@ -789,7 +791,7 @@ describe('assistant renderer', () => {
     let baseHeight = 500
     const view = render(
       <div data-conversation-scroll>
-        <FollowProbe />
+        <FollowProbe predictive={false} />
         <div data-composer-seat>Composer</div>
       </div>,
     )
@@ -810,17 +812,20 @@ describe('assistant renderer', () => {
     try {
       port.scrollTop = 390
       act(() => frames.shift()?.(0))
+      // The coordinator's first RAF only establishes its clock. Prime the
+      // follower at the original floor before dropping a 100ms interval.
+      act(() => frames.shift()?.(16))
+      expect(port.scrollTop).toBe(port.scrollHeight - port.clientHeight)
       const before = -port.scrollTop + currentTranslate(transcript)
       baseHeight = 700
-      act(() => frames.shift()?.(100))
+      act(() => frames.shift()?.(116))
 
       const after = -port.scrollTop + currentTranslate(transcript)
       const springAdvance = computeFollowStep(32, {
         lag: 200,
         speedEma: FOLLOW_SPEED_REF_CPS,
       }).advancePx
-      // Composer-only follow does not pre-open a runway at the 35cps neutral
-      // seed; the clamped 32ms spring step is therefore the whole movement.
+      // Non-predictive follow uses the spring rather than the runway trajectory.
       expect(before - after).toBeCloseTo(springAdvance, 5)
     } finally {
       view.unmount()
@@ -2653,13 +2658,17 @@ describe('assistant renderer', () => {
       </div>,
     )
 
-    let previousTop = port.scrollTop
+    // Removing runway lowers both the scroll floor and the compensating
+    // transform in one paint. Measure the transcript's actual displacement.
+    let previousTop = port.scrollTop - currentTranslate(transcript)
     let worstDownwardFrame = 0
     for (let elapsed = 0; elapsed < 2400; elapsed += 16) {
       await act(() => vi.advanceTimersByTimeAsync(16))
-      worstDownwardFrame = Math.max(worstDownwardFrame, previousTop - port.scrollTop)
-      previousTop = port.scrollTop
       const shift = currentTranslate(transcript)
+      const visualTop = port.scrollTop - shift
+      worstDownwardFrame = Math.max(worstDownwardFrame, previousTop - visualTop)
+      previousTop = visualTop
+      expect(visualTop).toBeLessThanOrEqual(baseHeight - port.clientHeight + FOLLOW_SETTLE_EPSILON_PX)
       const runway = Number.parseFloat(transcript.style.marginBottom) || 0
       // While the temporary runway contributes to the scroll floor, an equal
       // transform is the natural final position. Going below it scrolls past
@@ -3615,7 +3624,8 @@ describe('isGrowingChatNode', () => {
     vi.spyOn(status, 'getBoundingClientRect').mockReturnValue({ top: 160, bottom: 186 } as DOMRect)
     port.scrollTop = 400
 
-    await act(() => vi.advanceTimersByTimeAsync(16))
+    // The first RAF establishes the coordinator clock; the next paints entry.
+    await act(() => vi.advanceTimersByTimeAsync(32))
     const entered = currentTranslate(transcript)
     expect(entered).toBeGreaterThan(8)
 
@@ -3772,12 +3782,7 @@ describe('isGrowingChatNode', () => {
   })
 
   it('reports real total and displayed characters for opaque DOM text', async () => {
-    const frames: FrameRequestCallback[] = []
-    const requestFrame = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((callback) => {
-      frames.push(callback)
-      return frames.length
-    })
-    const cancelFrame = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => undefined)
+    vi.useFakeTimers({ toFake: [...FAKE] })
     debugRuntime.syncSettings({
       enabled: true,
       writable: true,
@@ -3786,22 +3791,16 @@ describe('isGrowingChatNode', () => {
       tuning: DEFAULT_STREAM_DEBUG_TUNING,
     })
 
-    try {
-      render(<ProgressiveDomProbe text={'x'.repeat(400)} />)
-      await act(async () => { frames.shift()?.(0) })
-      await act(async () => { frames.shift()?.(16) })
-      await act(async () => { frames.shift()?.(32) })
-
-      expect(debugRuntime.getSnapshot().metrics).toMatchObject({
-        streamTargetChars: 400,
-        streamDisplayedChars: expect.any(Number),
-      })
-      expect(debugRuntime.getSnapshot().metrics.streamDisplayedChars).toBeGreaterThan(0)
-      expect(debugRuntime.getSnapshot().metrics.streamDisplayedChars).toBeLessThan(400)
-    } finally {
-      requestFrame.mockRestore()
-      cancelFrame.mockRestore()
-    }
+    render(<ProgressiveDomProbe text={'x'.repeat(400)} />)
+    // Advance performance.now alongside RAF through the 80ms publish window.
+    await act(() => vi.advanceTimersByTimeAsync(160))
+    const metrics = debugRuntime.getSnapshot().metrics
+    expect(metrics).toMatchObject({
+      streamTargetChars: 400,
+      streamDisplayedChars: expect.any(Number),
+    })
+    expect(metrics.streamDisplayedChars).toBeGreaterThan(0)
+    expect(metrics.streamDisplayedChars).toBeLessThan(400)
   })
 
   it('keeps already-revealed text when the follow flip restores and re-enables', async () => {

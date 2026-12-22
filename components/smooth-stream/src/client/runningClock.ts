@@ -27,6 +27,19 @@ function rollStats(button: HTMLButtonElement, previous: string, active: Map<Elem
   rollNumbers(button, label, previous, active)
 }
 
+// 同位数时只滚连续变化的数字；位数变化时整个字段需要重新占位。
+function changedRuns(before: string, value: string) {
+  if (before.length !== value.length) return [{ offset: 0, before, value }]
+  const runs = []
+  for (let i = 0; i < value.length;) {
+    if (before[i] === value[i]) { i++; continue }
+    const offset = i
+    while (i < value.length && before[i] !== value[i]) i++
+    runs.push({ offset, before: before.slice(offset, i), value: value.slice(offset, i) })
+  }
+  return runs
+}
+
 function rollNumbers(button: HTMLElement, label: HTMLElement, previous: string, active: Map<Element, () => void>, copyStyle = false) {
   active.get(button)?.()
   const numbers = /\d+(?:[.,]\d+)*/g
@@ -41,9 +54,9 @@ function rollNumbers(button: HTMLElement, label: HTMLElement, previous: string, 
   if (inline) label.style.display = 'inline-block'
   const box = label.getBoundingClientRect()
   const anchor = button.getBoundingClientRect()
-  const slots = fields.flatMap(({ node, start, value }, i) => {
-    const before = old[i]!
-    if (before === value) return []
+  const changes = fields.flatMap(({ node, start, value }, i) =>
+    changedRuns(old[i]!, value).map(run => ({ ...run, node, start: start + run.offset })))
+  const slots = changes.flatMap(({ node, start, before, value }) => {
     const range = document.createRange()
     range.setStart(node, start)
     range.setEnd(node, start + value.length)

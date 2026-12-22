@@ -1,8 +1,9 @@
+import * as cordis from '@deepseek-ai/cordis'
+import * as slots from '@deepseek-ai/dsh-client-ui-slots'
+import { loadClientBundle } from './client-bundle.ts'
+
 /**
- * Browser-bundle shim for `@deepseek-ai/dsh-client-runtime(/client)`. The real
- * package is a prebuilt harness bundle that registers through
- * `window.__ModuleLoader__` at module scope, which does not exist outside the
- * host. The audit graph only needs `createSnapshotStore`; this mirror keeps
+ * The audit graph only needs `createSnapshotStore`; this mirror keeps
  * the same shape (zustand-style snapshot store with an immer-style mutable
  * draft) without per-update deep clones, so reportStream's per-frame writes
  * do not distort frame timing.
@@ -39,4 +40,7 @@ export function createSnapshotStore<T extends object>(init: T): SnapshotStoreLik
   }
 }
 
-export { SlotRegistry } from '../../../deepseek-harness/packages/client/ui-renderer/src/client/registry.ts'
+export const { SlotRegistry } = loadClientBundle<typeof import('@deepseek-ai/dsh-client-runtime/client')>(
+  '@deepseek-ai/dsh-client-runtime',
+  { '@deepseek-ai/cordis': cordis, '@deepseek-ai/dsh-client-ui-slots': slots },
+)

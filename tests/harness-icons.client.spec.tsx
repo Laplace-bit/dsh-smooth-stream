@@ -39,7 +39,10 @@ vi.mock('@deepseek-ai/dsh-client-ui-primitives', async (importOriginal) => {
     'IconCopyOutlineRegular',
     'IconQuestionOutlineRegular',
   ]) delete table[withheld]
-  return table
+  // Vitest throws on an absent mocked export; real namespace lookups return undefined.
+  return new Proxy(table, {
+    has: (target, key) => (typeof key === 'string' && key.startsWith('Icon')) || Reflect.has(target, key),
+  })
 })
 
 afterEach(() => {
@@ -128,7 +131,7 @@ describe('icon resolution across harness generations', () => {
   })
 
   it('keeps every icon behind the resolver module', () => {
-    const directory = join(process.cwd(), 'src/client')
+    const directory = join(process.cwd(), 'components/smooth-stream/src/client')
     const offenders: string[] = []
     for (const file of readdirSync(directory)) {
       if (!file.endsWith('.ts') && !file.endsWith('.tsx')) continue

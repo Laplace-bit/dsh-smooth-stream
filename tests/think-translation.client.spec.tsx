@@ -84,7 +84,10 @@ describe('think translation integration', () => {
       expect(view.container.textContent).toContain(translatedText)
     })
 
-    // Contains translation, summary is translated, and original details exist
+    // Settled reasoning keeps only its translated preview until expanded.
+    expect(view.container.textContent).not.toContain(originalText)
+    fireEvent.click(view.container.querySelector('[data-disclosure-row]')!)
+    expect(view.container.textContent).toContain(translatedText)
     expect(view.container.textContent).toContain('原文')
     expect(view.container.textContent).toContain(originalText)
     expect(fetchMock).toHaveBeenCalledWith(

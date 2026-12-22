@@ -64,6 +64,53 @@ it('rolls elapsed seconds independently in parallel subagent rows', async () => 
   }
 })
 
+it('clips only changed time digits in tasks, subagents, metrics and statistics', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  const root = document.createElement('div')
+  root.innerHTML = `<div class="test_rowLine"><span class="test_time"></span></div>
+    <div data-subagent-panel><span class="test_time"></span></div>
+    <div class="test_metrics"><span class="test_metricDuration"></span></div>
+    <div data-composer-stat="activity"><button aria-haspopup="dialog"><span></span></button></div>`
+  const labels = [...root.querySelectorAll('span')]
+  const button = root.querySelector('button')!
+  const update = (value: string) => {
+    for (const label of labels) label.textContent = value
+    button.setAttribute('aria-label', value)
+  }
+  const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate')
+  Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: () => ({ cancel() {} }) })
+  const measured: number[][] = []
+  vi.spyOn(document, 'createRange').mockImplementation(() => {
+    const pair: number[] = []
+    measured.push(pair)
+    return {
+      setStart(_: Node, i: number) { pair.push(i) }, setEnd(_: Node, i: number) { pair.push(i) },
+      getBoundingClientRect: () => new DOMRect(pair[0]! * 8, 0, (pair[1]! - pair[0]!) * 8, 16),
+    } as unknown as Range
+  })
+  for (const label of labels) label.getBoundingClientRect = () => new DOMRect(0, 0, 64, 16)
+  update('1分16秒')
+  document.body.append(root)
+  const stop = installRunningClock(() => true)
+  try {
+    for (const [next, spans] of [['1分17秒', [[3, 4]]], ['1分19秒', [[3, 4]]], ['1分20秒', [[2, 4]]],
+      ['1分30秒', [[2, 3]]], ['1分59秒', [[2, 4]]], ['2分00秒', [[0, 1], [2, 4]]]] as const) {
+      measured.length = 0
+      update(next)
+      await Promise.resolve()
+      expect(measured).toEqual(labels.flatMap(() => [...spans]))
+      expect(root.querySelectorAll('[aria-hidden="true"]')).toHaveLength(labels.length * spans.length)
+    }
+  } finally {
+    stop()
+    root.remove()
+    if (original) Object.defineProperty(HTMLElement.prototype, 'animate', original)
+    else Reflect.deleteProperty(HTMLElement.prototype, 'animate')
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('rolls the latest write size down without duplicating the path or unit', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   const animate = vi.fn(() => ({ cancel() {} }))

@@ -25,6 +25,12 @@ afterEach(() => {
   debugRuntime.resetRuntime()
 })
 
+function openCard(): void {
+  const header = screen.getByRole('button', { name: name => name.startsWith(en.title), expanded: false })
+  fireEvent.click(header)
+  expect(header.getAttribute('aria-expanded')).toBe('true')
+}
+
 /** One fold answer's radio, scoped to the group that owns it. */
 function foldRadio(group: string, option: string): HTMLElement {
   return within(screen.getByRole('radiogroup', { name: group })).getByRole('radio', { name: option })
@@ -203,7 +209,7 @@ describe('smooth-stream settings card', () => {
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     expect(face.hooks.smoothStreamCard.getSnapshot().logarithmicFade).toBe(true)
     render(<SmoothStreamCard {...cardProps(face)} />)
-    fireEvent.click(screen.getByRole('button', { name: /smooth stream/i }))
+    openCard()
     fireEvent.click(screen.getByRole('checkbox', { name: /logarithmic fade/i }))
     expect(face.hooks.smoothStreamCard.getSnapshot()).toMatchObject({ logarithmicFade: false, dirty: true })
     face.save()
@@ -311,7 +317,7 @@ describe('smooth-stream settings card', () => {
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     render(<SmoothStreamCard {...cardProps(face)} />)
 
-    fireEvent.click(screen.getByRole('button', { name: /smooth stream/i }))
+    openCard()
     expect(screen.getByText('Development version 0.1.0')).toBeTruthy()
     expect(screen.getByRole('button', { name: en.update }).getAttribute('disabled')).not.toBeNull()
   })
@@ -334,7 +340,7 @@ describe('smooth-stream settings card', () => {
     })
     expect(call).toHaveBeenCalledWith(STREAM_SETTINGS_RPC_CHANNEL, STREAM_SETTINGS_RPC.write, {
       enabled: true,
-      controlScroll: true,
+      controlScroll: false,
       preset: 'silky',
       motionPreference: 'auto',
       thinkRunning: 'collapsed',
@@ -353,7 +359,7 @@ describe('smooth-stream settings card', () => {
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     render(<SmoothStreamCard {...cardProps(face)} />)
 
-    fireEvent.click(screen.getByRole('button', { name: /smooth stream/i }))
+    openCard()
     const radios = within(screen.getByRole('radiogroup', { name: en.motionPreference })).getAllByRole('radio')
     expect(radios).toHaveLength(3)
     expect(radios.map(radio => (radio as HTMLInputElement).checked)).toEqual([true, false, false])
@@ -415,7 +421,7 @@ describe('smooth-stream settings card', () => {
 
     expect(call).toHaveBeenCalledWith(STREAM_SETTINGS_RPC_CHANNEL, STREAM_SETTINGS_RPC.write, {
       enabled: false,
-      controlScroll: true,
+      controlScroll: false,
       preset: 'silky',
       motionPreference: 'auto',
       thinkRunning: 'expanded',
@@ -525,7 +531,7 @@ describe('smooth-stream settings card', () => {
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     const card = render(<SmoothStreamCard {...cardProps(face)} />)
 
-    fireEvent.click(screen.getByRole('button', { name: /smooth stream/i }))
+    openCard()
     const enabled = screen.getByRole('checkbox', { name: new RegExp(`^${en.enabled}`) })
     const thinkExpanded = foldRadio(en.thinkRunning, en.foldExpanded)
     expect((enabled as HTMLInputElement).checked).toBe(false)
@@ -629,7 +635,7 @@ describe('smooth-stream settings card', () => {
     face.edit({ enabled: true })
     expect(face.hooks.smoothStreamCard.getSnapshot().enabled).toBe(false)
     render(<SmoothStreamCard {...cardProps(face)} />)
-    fireEvent.click(screen.getByRole('button', { name: /smooth stream/i }))
+    openCard()
 
     expect(screen.getByRole('checkbox', { name: new RegExp(`^${en.enabled}`) }).getAttribute('disabled'))
       .not.toBeNull()

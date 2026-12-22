@@ -51,6 +51,9 @@ function body(container: HTMLElement): HTMLElement {
 function preview(container: HTMLElement): string {
   return container.querySelector('[data-follow-end]')?.textContent ?? ''
 }
+function expectUnmounted(container: HTMLElement) {
+  expect(container.querySelector('[data-disclosure-content][data-collapsed]')?.childNodes.length).toBe(0)
+}
 
 beforeEach(() => {
   engine.shown = undefined
@@ -112,7 +115,7 @@ describe('long reasoning bounded DOM work', () => {
     const content = body(view.container)
     const chunks = content.querySelectorAll('[data-thinking-chunk="block"]')
     expect(chunks.length).toBeGreaterThan(1)
-    expect(chunks[0]?.textContent?.length).toBe(2044) // 28 actual 73-character lines
+    expect(chunks[0]?.textContent?.length).toBe(219) // 256-character target rounds down to 3 actual 73-character lines
     let end = 0
     for (const chunk of chunks) {
       end += chunk.textContent?.length ?? 0
@@ -206,15 +209,18 @@ describe('long reasoning bounded DOM work', () => {
   it('keeps surrogate pairs intact at chunk and preview seams without losing selectable text', () => {
     const text = 'a'.repeat(2047) + '😀' + '🧠思考'.repeat(5000)
     const view = render(createElement(TypewriterAssistantNodeView, props(text, { autoExpand: false })))
+    expectUnmounted(view.container)
+    expect(preview(view.container).length).toBeGreaterThan(0)
+    expect(preview(view.container).length).toBeLessThanOrEqual(320)
+    expect(preview(view.container)).not.toMatch(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/u)
+    fireEvent.click(view.getByRole('button'))
     const content = body(view.container)
     expect(content.textContent).toBe(text)
+    expect(content.children.length).toBeGreaterThan(1)
     for (const span of content.children) {
       const value = span.textContent ?? ''
       expect(value).not.toMatch(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/u)
     }
-    expect(preview(view.container).length).toBeLessThanOrEqual(320)
-    expect(preview(view.container)).not.toMatch(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/u)
-    fireEvent.click(view.getByRole('button'))
     const selection = window.getSelection()
     const range = document.createRange()
     range.selectNodeContents(content)
@@ -239,15 +245,18 @@ describe('long reasoning bounded DOM work', () => {
     const view = render(createElement(TypewriterAssistantNodeView, props(text, { autoExpand: false })))
     expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('false')
     expect(engine.options?.enabled).toBe(false)
-    expect(body(view.container).textContent).toBe(text)
+    expectUnmounted(view.container)
     expect(preview(view.container).length).toBeLessThanOrEqual(320)
     engine.notify.mockClear()
     engine.options?.onRevealCommit?.()
     expect(engine.notify).not.toHaveBeenCalled()
     text += ' newest source'
     view.rerender(createElement(TypewriterAssistantNodeView, props(text, { autoExpand: false })))
-    expect(body(view.container).textContent).toBe(text)
+    expectUnmounted(view.container)
+    expect(preview(view.container)).toMatch(/ newest source$/)
+    engine.shown = undefined
     fireEvent.click(view.getByRole('button'))
+    expect(body(view.container).textContent).toBe(text)
     expect(engine.options?.enabled).toBe(true)
     expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('true')
     engine.options?.onRevealCommit?.()
@@ -257,6 +266,8 @@ describe('long reasoning bounded DOM work', () => {
     queuedCommit?.()
     expect(engine.notify).toHaveBeenCalledTimes(1)
     expect(engine.options?.enabled).toBe(false)
+    expectUnmounted(view.container)
+    fireEvent.click(view.getByRole('button'))
     expect(body(view.container).textContent).toBe(text)
   })
 
@@ -280,6 +291,9 @@ describe('long reasoning bounded DOM work', () => {
     fireEvent.click(view.getByRole('button'))
     for (const callback of frames.splice(0)) callback(48)
     expect(content.scrollTop).toBe(120)
+    expectUnmounted(view.container)
+    expect(content.isConnected).toBe(false)
+    fireEvent.click(view.getByRole('button'))
     expect(body(view.container).textContent).toBe(text + ' append')
   })
 
@@ -289,10 +303,16 @@ describe('long reasoning bounded DOM work', () => {
     expect(preview(view.container).length).toBeLessThanOrEqual(320)
     view.rerender(createElement(TypewriterAssistantNodeView, props(text + ' '.repeat(90_000), { autoExpand: false })))
     expect(preview(view.container)).toBe('')
+    expectUnmounted(view.container)
+    fireEvent.click(view.getByRole('button'))
     expect(body(view.container).textContent).toBe(text + ' '.repeat(90_000))
+    fireEvent.click(view.getByRole('button'))
     view.rerender(createElement(TypewriterAssistantNodeView, props(text, { running: false, autoExpand: false })))
     const header = view.getByRole('button').textContent ?? ''
     expect(header.length).toBeLessThan(400)
+    expect(header).toContain(text.slice(0, 320))
+    expectUnmounted(view.container)
+    fireEvent.click(view.getByRole('button'))
     expect(body(view.container).textContent).toBe(text)
   })
 
@@ -302,7 +322,9 @@ describe('long reasoning bounded DOM work', () => {
     const view = render(createElement(TypewriterAssistantNodeView, props(text)))
     expect(body(view.container).textContent).toBe(engine.shown)
     view.rerender(createElement(TypewriterAssistantNodeView, props(text, { running: false })))
-    expect(body(view.container).textContent).toBe(text)
+    expectUnmounted(view.container)
+    expect(engine.options?.enabled).toBe(false)
+    expect(view.getByRole('button').textContent).toContain('first line')
     expect(view.getByRole('button').getAttribute('aria-expanded')).toBe('false')
     vi.mocked(requestAnimationFrame).mockClear()
     fireEvent.click(view.getByRole('button'))

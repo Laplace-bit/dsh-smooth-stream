@@ -209,6 +209,7 @@ export default defineConfig({
       '@deepseek-ai/dsh-client-runtime/client': resolve(root, 'tests/shims/client-runtime.ts'),
       '@deepseek-ai/dsh-client-runtime': resolve(root, 'tests/shims/client-runtime.ts'),
       '@deepseek-ai/dsh-client-store': resolve(root, 'tests/shims/client-runtime.ts'),
+      '@deepseek-ai/dsh-client-locale/client': resolve(root, 'tests/shims/client-locale.ts'),
     },
   },
   test: {
@@ -228,6 +229,7 @@ export default defineConfig({
         plugins: [harnessPathsPlugin()].filter((plugin): plugin is Plugin => plugin !== null),
         test: {
           name: 'client',
+          server: { deps: { inline: [/@deepseek-ai\/dsh-client-/, /\/katex\//] } },
           environment: 'jsdom',
           include: ['tests/**/*.spec.tsx'],
           exclude: ['tests/**/*.host.spec.tsx'],
