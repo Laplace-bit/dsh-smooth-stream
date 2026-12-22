@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { restoreRunway, shiftSurfacesOf } from '../src/client/teleprompterGlide.ts'
+import { restoreRunway, shiftSurfacesOf } from '../components/smooth-stream/src/client/teleprompterGlide.ts'
 
 /**
  * Residue left by older bundles is an inline margin on a row the current

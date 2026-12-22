@@ -8,7 +8,7 @@ import {
   isFoldOverride,
   isFoldState,
   type ThinkFoldPolicy,
-} from '../src/fold-policy.ts'
+} from '../components/smooth-stream/src/fold-policy.ts'
 
 function policy(running: 'expanded' | 'collapsed', settled: 'expanded' | 'collapsed'): ThinkFoldPolicy {
   return { running, settled, height: 'limited' }

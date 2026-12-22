@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
-import { hasUnclosedCodeFence, useDecoupledMarkdown } from '../src/client/useDecoupledMarkdown.ts'
+import { hasUnclosedCodeFence, useDecoupledMarkdown } from '../components/smooth-stream/src/client/useDecoupledMarkdown.ts'
 
 describe('hasUnclosedCodeFence', () => {
   it('identifies plain text as closed', () => {

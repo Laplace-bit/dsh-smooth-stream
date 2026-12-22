@@ -14,10 +14,10 @@ const toNs = (ns: string): SettingsNamespace =>
     ? (DshSettings as unknown as { settingsNamespace: (v: string) => SettingsNamespace }).settingsNamespace(ns)
     : (ns as SettingsNamespace)
 import { afterEach, describe, expect, it } from 'vitest'
-import { STREAM_PACKAGE_NAME, STREAM_PACKAGE_VERSION } from '../src/package-meta.ts'
-import { apply, Config } from '../src/plugin.ts'
-import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../src/settings-api.ts'
-import { STREAM_SETTINGS_NS, DEFAULT_STREAM_SETTINGS } from '../src/settings.ts'
+import { STREAM_PACKAGE_NAME, STREAM_PACKAGE_VERSION } from '../shared/package-meta.ts'
+import { apply, Config } from '../components/smooth-stream/src/plugin.ts'
+import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../components/smooth-stream/src/settings-api.ts'
+import { STREAM_SETTINGS_NS, DEFAULT_STREAM_SETTINGS } from '../components/smooth-stream/src/settings.ts'
 
 /** In-memory settings provider -- same shape as the Harness's own specs. */
 class MemorySettings extends SettingsProvider {
@@ -182,11 +182,12 @@ describe('smooth-stream host settings', () => {
       { enabled: false, controlScroll: true, thinkRunning: 'collapsed' },
       signal(),
     )
-      expect(updated).toMatchObject({ ok: true, value: { enabled: false, controlScroll: true, thinkRunning: 'collapsed' } })
+    // 旧客户端仍可提交 true，但不能再切换跟随器。
+    expect(updated).toMatchObject({ ok: true, value: { enabled: false, controlScroll: false, thinkRunning: 'collapsed' } })
     expect(ctx.settings.get(toNs(STREAM_SETTINGS_NS))).toEqual({
       ...DEFAULT_STREAM_SETTINGS,
       enabled: false,
-      controlScroll: true,
+      controlScroll: false,
       thinkRunning: 'collapsed',
     })
 
@@ -194,6 +195,7 @@ describe('smooth-stream host settings', () => {
     expect(debugInitial).toEqual({
       ok: true,
       value: {
+        diagnosticsEnabled: DEFAULT_STREAM_SETTINGS.diagnosticsEnabled,
         debugEnabled: DEFAULT_STREAM_SETTINGS.debugEnabled,
         tuning: DEFAULT_STREAM_SETTINGS.debugTuning,
       },

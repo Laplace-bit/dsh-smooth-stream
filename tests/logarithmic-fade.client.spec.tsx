@@ -1,9 +1,9 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { FrameCoordinator } from '../src/client/FrameCoordinator.ts'
-import { fadeTailSize, logarithmicOpacity, LogarithmicFadeController, useLogarithmicFade } from '../src/client/useLogarithmicFade.ts'
-import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
+import { fadeTailSize, logarithmicOpacity, LogarithmicFadeController, useLogarithmicFade } from '../components/smooth-stream/src/client/useLogarithmicFade.ts'
+import { FrameCoordinator } from '../components/smooth-stream/src/client/FrameCoordinator.ts'
+import { TypewriterAssistantNodeView } from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.tsx'
 
 /** Custom property the fade publishes its captured ink colour through. */
 const FADE_COLOR = '--dsh-smooth-stream-fade-color'
@@ -31,6 +31,8 @@ afterEach(() => {
   cleanup()
   for (const controller of controllers.splice(0)) controller.dispose()
   document.body.replaceChildren()
+  FrameCoordinator.forDocument(document).shutdown()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -99,30 +101,6 @@ it('keeps a 24-grapheme burst tail without changing DOM or selection text', () =
   expect(vi.getTimerCount()).toBe(0)
 })
 
-it.each([false, true])('releases its frame task after each fade (other task active: %s)', async (otherActive) => {
-  const coordinator = FrameCoordinator.forDocument(document)
-  const otherTask = otherActive ? coordinator.registerTask({ onSimulate: () => true }) : null
-  const { root, controller } = attach()
-  const taskCounts: number[] = []
-  controller.update(true, true)
-
-  for (const character of ['a', 'b', 'c']) {
-    await act(async () => { root.append(character) })
-    expect(ranges()).toHaveLength(1)
-    tick(256)
-    expect(ranges()).toHaveLength(0)
-    taskCounts.push(coordinator.taskCount)
-    expect(coordinator.active).toBe(otherActive)
-  }
-
-  const baseline = Number(otherActive)
-  expect(taskCounts).toEqual([baseline, baseline, baseline])
-  controller.dispose()
-  expect(coordinator.taskCount).toBe(baseline)
-  coordinator.unregisterTask(otherTask)
-  expect(coordinator.taskCount).toBe(0)
-})
-
 it('retains birth times through repeat commits, DOM replacement and append', async () => {
   const { root, controller } = attach('a')
   controller.update(true, true)
@@ -159,18 +137,18 @@ it('reuses the existing range when text is appended to its node', async () => {
 })
 
 it('retargets a fading grapheme when its text is split across new nodes', async () => {
-  const { root, controller } = attach('é')
+  const { root, controller } = attach('e\u0301')
   controller.update(true, true)
   const originalRange = ranges()[0]!
 
-  root.replaceChildren(document.createTextNode('e'), document.createTextNode('́x'))
+  root.replaceChildren(document.createTextNode('e'), document.createTextNode('\u0301x'))
   await act(async () => { await Promise.resolve() })
 
   expect(ranges().includes(originalRange)).toBe(true)
-  expect(originalRange.toString()).toBe('é')
+  expect(originalRange.toString()).toBe('e\u0301')
   expect(originalRange.startContainer).toBe(root.firstChild)
   expect(originalRange.endContainer).toBe(root.lastChild)
-  expect(ranges().map(range => range.toString()).sort()).toEqual(['é', 'x'])
+  expect(ranges().map(range => range.toString()).sort()).toEqual(['e\u0301', 'x'])
 })
 
 it('retains the fading prefix when a nested subtree is replaced before observation', async () => {
@@ -292,6 +270,26 @@ it('re-derives exclusion when a Text node is moved into an excluded ancestor', a
   expect(ranges()).toHaveLength(0)
 })
 
+it('re-derives exclusion when an ancestor stops being hidden', async () => {
+  const span = document.createElement('span')
+  span.setAttribute('hidden', '')
+  const text = document.createTextNode('a')
+  span.append(text)
+  const { root, controller } = attach()
+  root.append(span)
+  controller.update(true, true, 200)
+  expect(ranges()).toHaveLength(0)
+  tick(400)
+
+  // `hidden` is an exclusion attribute: dropping it re-opens the subtree even
+  // though the Text node itself only grew by one character.
+  span.removeAttribute('hidden')
+  text.data = 'ab'
+  await vi.advanceTimersByTimeAsync(0)
+  controller.update(true, true, 200)
+  expect(ranges().map(range => range.toString())).toEqual(['b'])
+})
+
 it('re-derives exclusion when a subtree moves into and out of code', async () => {
   const group = document.createElement('span')
   const inner = document.createElement('span')
@@ -314,26 +312,6 @@ it('re-derives exclusion when a subtree moves into and out of code', async () =>
   text.data = 'abc'
   await act(async () => { await Promise.resolve() })
   expect(ranges().map(range => range.toString())).toEqual(['c'])
-})
-
-it('re-derives exclusion when an ancestor stops being hidden', async () => {
-  const span = document.createElement('span')
-  span.setAttribute('hidden', '')
-  const text = document.createTextNode('a')
-  span.append(text)
-  const { root, controller } = attach()
-  root.append(span)
-  controller.update(true, true, 200)
-  expect(ranges()).toHaveLength(0)
-  tick(400)
-
-  // `hidden` is an exclusion attribute: dropping it re-opens the subtree even
-  // though the Text node itself only grew by one character.
-  span.removeAttribute('hidden')
-  text.data = 'ab'
-  await vi.advanceTimersByTimeAsync(0)
-  controller.update(true, true, 200)
-  expect(ranges().map(range => range.toString())).toEqual(['b'])
 })
 
 it('re-derives exclusion when aria-live is added or removed', async () => {
@@ -383,6 +361,88 @@ it('shares one frame loop and isolates other messages and highlights', () => {
   expect(ranges()).toHaveLength(3)
   two.controller.dispose()
   expect([...registry.keys()]).toEqual(['search'])
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('releases every completed fade burst without accumulating tasks or duplicate paints', async () => {
+  const coordinator = FrameCoordinator.forDocument(document)
+  const baseline = coordinator.taskCount
+  const clock = coordinator.registerTask({ onSimulate: () => true })
+  const { root, controller } = attach()
+  controller.update(true, true)
+  const paint = vi.spyOn(controller, 'paint')
+  try {
+    for (let cycle = 0; cycle < 8; cycle += 1) {
+      root.append('a')
+      await act(async () => { await Promise.resolve() })
+      expect(coordinator.taskCount).toBe(baseline + 2)
+      paint.mockClear() // Exclude the immediate reconcile paint.
+      tick(256)
+      const timestamps = paint.mock.calls.map(([now]) => now)
+      expect(timestamps.length).toBeGreaterThan(0)
+      expect(new Set(timestamps).size).toBe(timestamps.length)
+      expect(ranges()).toHaveLength(0)
+      expect(coordinator.taskCount).toBe(baseline + 1)
+      paint.mockClear()
+      tick(32)
+      expect(paint).not.toHaveBeenCalled()
+    }
+    controller.dispose()
+    expect(registry.size).toBe(0)
+    expect(coordinator.taskCount).toBe(baseline + 1)
+  } finally {
+    controller.dispose()
+    coordinator.unregisterTask(clock)
+  }
+  expect(coordinator.taskCount).toBe(baseline)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('defers reentrant clients and skips disposed clients during a paint pass', () => {
+  const coordinator = FrameCoordinator.forDocument(document)
+  const baseline = coordinator.taskCount
+  const one = attach('one')
+  const removed = attach('removed')
+  const added = attach('added')
+  one.controller.update(true, true)
+  removed.controller.update(true, true)
+  const removedPaint = vi.spyOn(removed.controller, 'paint')
+  const addedPaint = vi.spyOn(added.controller, 'paint')
+  const originalPaint = one.controller.paint.bind(one.controller)
+  vi.spyOn(one.controller, 'paint').mockImplementationOnce((now) => {
+    removed.controller.dispose()
+    one.controller.update(false, false)
+    // pending is temporarily empty, but the current callback must retain its
+    // seat rather than append a replacement to the coordinator's live Map.
+    added.controller.update(true, true)
+    return originalPaint(now)
+  })
+  tick(32)
+  expect(removedPaint).not.toHaveBeenCalled()
+  expect(addedPaint).toHaveBeenCalledTimes(1) // Immediate reconcile only.
+  expect(coordinator.taskCount).toBe(baseline + 1)
+  tick(16)
+  expect(addedPaint).toHaveBeenCalledTimes(2)
+  tick(256)
+  expect(coordinator.taskCount).toBe(baseline)
+  one.controller.dispose()
+  added.controller.dispose()
+  expect(registry.size).toBe(0)
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('releases the last task when its client disposes during painting', () => {
+  const coordinator = FrameCoordinator.forDocument(document)
+  const baseline = coordinator.taskCount
+  const { controller } = attach('last')
+  controller.update(true, true)
+  vi.spyOn(controller, 'paint').mockImplementationOnce(() => {
+    controller.dispose()
+    return false
+  })
+  tick(32)
+  expect(coordinator.taskCount).toBe(baseline)
+  expect(registry.size).toBe(0)
   expect(vi.getTimerCount()).toBe(0)
 })
 

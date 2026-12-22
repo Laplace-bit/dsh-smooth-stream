@@ -3,8 +3,8 @@
 
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
-import type { TurnProcessOwnerFace } from '../src/client/turn-process-face.d.ts'
+import { TypewriterAssistantNodeView } from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.tsx'
+import type { TurnProcessOwnerFace } from '../components/smooth-stream/src/client/turn-process-face.d.ts'
 
 afterEach(() => {
   cleanup()

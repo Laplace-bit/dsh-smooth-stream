@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
-import { shiftSurfacesOf } from '../src/client/teleprompterGlide.ts'
+import { shiftSurfacesOf } from '../components/smooth-stream/src/client/teleprompterGlide.ts'
 
 /**
  * Build a conversation port whose flow column mixes harness Chat rows with a

@@ -10,22 +10,29 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const newestSrc = readdirSync(join(root, 'src/client'), { recursive: true })
-  .filter(f => f.endsWith('.ts') || f.endsWith('.tsx'))
-  .map(f => statSync(join(root, 'src/client', f)).mtimeMs)
-  .reduce((a, b) => Math.max(a, b), 0)
-const libClient = join(root, 'lib/client.js')
-let libMs = 0
-try {
-  libMs = statSync(libClient).mtimeMs
-} catch {
-  console.error('✗ lib/client.js missing — run: pnpm build')
-  process.exit(1)
+for (const component of ['smooth-stream', 'smooth-cursor', 'smooth-bubble']) {
+  const directory = join(root, 'components', component)
+  const sourceDirectory = join(directory, 'src')
+  const newestSource = Math.max(
+    statSync(join(root, 'tsdown.config.ts')).mtimeMs,
+    ...[sourceDirectory, join(root, 'shared'), join(root, 'build')].flatMap(source =>
+      readdirSync(source, { recursive: true })
+        .filter(file => /\.(?:ts|tsx|css)$/.test(file))
+        .map(file => statSync(join(source, file)).mtimeMs)),
+  )
+  for (const artifact of ['index.js', 'client.js']) {
+    let artifactTime = 0
+    try {
+      artifactTime = statSync(join(directory, 'lib', artifact)).mtimeMs
+    } catch {
+      console.error(`✗ components/${component}/lib/${artifact} missing — run: pnpm build`)
+      process.exitCode = 1
+      continue
+    }
+    if (artifactTime + 1000 < newestSource) {
+      console.error(`✗ components/${component}/lib/${artifact} is stale — run: pnpm build, then reload the component.`)
+      process.exitCode = 1
+    }
+  }
 }
-if (libMs + 1000 < newestSrc) {
-  const staleS = Math.round((newestSrc - libMs) / 1000)
-  console.error(`✗ lib/ is stale by ${staleS}s relative to src/client — the dsh host serves the OLD engine until you rebuild and restart it.`)
-  console.error('  Fix: pnpm build && restart your dsh web/desktop session (the bundle rev is computed at boot).')
-  process.exit(1)
-}
-console.log('✓ lib/ is fresh (newer than all src/client sources).')
+if (!process.exitCode) console.log('✓ All component bundles are fresh.')

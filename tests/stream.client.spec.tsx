@@ -1,4 +1,4 @@
-import { resolveStreamSettings } from '../src/settings-bridge.ts'
+import { resolveStreamSettings } from '../components/smooth-stream/src/settings-bridge.ts'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { Context } from '@deepseek-ai/cordis'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
@@ -15,7 +15,7 @@ import {
   type FunctionComponent,
 } from 'react'
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
+import { TypewriterAssistantNodeView } from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.tsx'
 
 /** Fold answers used by the renderer specs: streaming open, then folded at rest. */
 const EXPANDED_FOLD = { running: 'expanded', settled: 'collapsed', height: 'limited' } as const
@@ -33,7 +33,7 @@ import {
   FOLLOW_RESERVE_MIN_PX,
   FollowRevealPhaseTracker,
   useConversationFollow,
-} from '../src/client/teleprompterGlide.ts'
+} from '../components/smooth-stream/src/client/teleprompterGlide.ts'
 import {
   BACKLOG_CHAR_CEILING,
   BACKLOG_SECOND_CEILING,
@@ -43,17 +43,17 @@ import {
   computeQueueReveal,
   computeSettleDrain,
   useSmoothStreamContent,
-} from '../src/client/useSmoothStreamContent.ts'
-import { apply, inject } from '../src/client/index.ts'
-import { isFollowableChatNode, isGrowingChatNode, wrapFollowNodeView } from '../src/client/TypewriterToolNodeView.tsx'
-import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL } from '../src/config.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
-import { debugRuntime } from '../src/client/debugRuntime.ts'
-import { Config } from '../src/plugin.ts'
-import { useProgressiveDomText } from '../src/client/useProgressiveDomText.ts'
-import css from '../src/client/TypewriterAssistantNodeView.module.css'
-import entranceCss from '../src/client/AgentRowEntrance.module.css'
-import { chatZh } from '../src/client/locales.ts'
+} from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
+import { apply, inject } from '../components/smooth-stream/src/client/index.ts'
+import { isFollowableChatNode, isGrowingChatNode, wrapFollowNodeView } from '../components/smooth-stream/src/client/TypewriterToolNodeView.tsx'
+import { DEFAULT_STREAM_CONFIG, STREAM_BOOT_GLOBAL } from '../components/smooth-stream/src/config.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING } from '../components/smooth-stream/src/settings.ts'
+import { debugRuntime } from '../components/smooth-stream/src/client/debugRuntime.ts'
+import { Config } from '../components/smooth-stream/src/plugin.ts'
+import { useProgressiveDomText } from '../components/smooth-stream/src/client/useProgressiveDomText.ts'
+import css from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.module.css'
+import entranceCss from '../components/smooth-stream/src/client/AgentRowEntrance.module.css'
+import { chatZh } from '../components/smooth-stream/src/client/locales.ts'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -785,12 +785,7 @@ describe('assistant renderer', () => {
       return frames.length
     })
     const cancelFrame = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => undefined)
-    let clockNow = 0
-    const clock = vi.spyOn(performance, 'now').mockImplementation(() => clockNow)
-    const step = (ms: number): void => {
-      clockNow += ms
-      act(() => frames.shift()?.(clockNow))
-    }
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
     let baseHeight = 500
     const view = render(
       <div data-conversation-scroll>
@@ -814,26 +809,19 @@ describe('assistant renderer', () => {
 
     try {
       port.scrollTop = 390
-      step(0)
-      step(16)
+      act(() => frames.shift()?.(0))
       const before = -port.scrollTop + currentTranslate(transcript)
       baseHeight = 700
-      step(100)
+      act(() => frames.shift()?.(100))
 
       const after = -port.scrollTop + currentTranslate(transcript)
-      // Predictive follow uses the continuous trajectory, whose recovery
-      // advances by one clamped 32ms interval even though 100ms elapsed.
-      const seedVelocity = FOLLOW_SPEED_REF_CPS * 0.4 / 1000
-      const recovery = computeFollowTrajectoryStep(32, {
-        positionPx: -before,
-        velocityPxPerMs: seedVelocity,
-        targetPx: port.scrollHeight - port.clientHeight,
-        targetVelocityPxPerMs: seedVelocity,
-        minLagPx: 0,
-        maxLagPx: 390,
-      })
-      expect(before - after).toBeGreaterThan(0)
-      expect(-after).toBeCloseTo(recovery.positionPx, 5)
+      const springAdvance = computeFollowStep(32, {
+        lag: 200,
+        speedEma: FOLLOW_SPEED_REF_CPS,
+      }).advancePx
+      // Composer-only follow does not pre-open a runway at the 35cps neutral
+      // seed; the clamped 32ms spring step is therefore the whole movement.
+      expect(before - after).toBeCloseTo(springAdvance, 5)
     } finally {
       view.unmount()
       requestFrame.mockRestore()
@@ -1039,7 +1027,7 @@ describe('assistant renderer', () => {
    * card's surface-token assertions.
    */
   describe('disclosure and flow-gap regressions', () => {
-    const styles = readFileSync(join(process.cwd(), 'src/client/TypewriterAssistantNodeView.module.css'), 'utf8')
+    const styles = readFileSync(join(process.cwd(), 'components/smooth-stream/src/client/TypewriterAssistantNodeView.module.css'), 'utf8')
 
     it('clips the animated disclosure track so a collapsed body adds no height', () => {
       // Without `overflow: hidden` the direct child of the 0fr grid track still
@@ -1645,17 +1633,21 @@ describe('assistant renderer', () => {
     expect(Math.abs(afterWrap - beforeWrap)).toBeLessThanOrEqual(8)
   })
 
-  it('keeps the Think body mounted behind the animated 0fr track while collapsed', () => {
+  it('mounts historical Think text only on demand and releases it after closing', () => {
     const block = { kind: 'reasoning', text: 'first line\n\nsecond' }
     const view = render(<TypewriterAssistantNodeView {...assistantProps('settled', [block])} />)
     const content = view.container.querySelector('[data-disclosure-content]')
-    // The height-animates substrate: the body is in the DOM (measurable for
-    // the grid track) while the collapsed wrapper carries data-collapsed.
+    const row = view.container.querySelector('[data-disclosure-row]') as HTMLElement
     expect(content).not.toBeNull()
     expect(content?.hasAttribute('data-collapsed')).toBe(true)
-    expect(content?.querySelector(`.${css.thinkBody}`)?.textContent).toContain('second')
-    fireEvent.click(view.container.querySelector('[data-disclosure-row]') as HTMLElement)
+    expect(content?.querySelector(`.${css.thinkBody}`)).toBeNull()
+    fireEvent.click(row)
     expect(content?.hasAttribute('data-collapsed')).toBe(false)
+    expect(content?.textContent).toContain('second')
+    fireEvent.click(row)
+    expect(content?.childElementCount).toBe(0)
+    fireEvent.click(row)
+    expect(content?.textContent).toContain('second')
   })
 
   it('expands the built-in Think row on click', async () => {
@@ -2632,7 +2624,7 @@ describe('assistant renderer', () => {
     Object.defineProperty(port, 'scrollHeight', {
       configurable: true,
       get: () => baseHeight
-        + (status.isConnected ? Number.parseFloat(status.style.marginTop) || 0 : 0)
+        + (Number.parseFloat(status.style.marginTop) || 0)
         + (Number.parseFloat(transcript.style.marginBottom) || 0)
         + (Number.parseFloat(flow.style.paddingBottom) || 0),
     })
@@ -2661,15 +2653,12 @@ describe('assistant renderer', () => {
       </div>,
     )
 
-    let previousVisualTop = -port.scrollTop + currentTranslate(transcript)
+    let previousTop = port.scrollTop
     let worstDownwardFrame = 0
     for (let elapsed = 0; elapsed < 2400; elapsed += 16) {
       await act(() => vi.advanceTimersByTimeAsync(16))
-      // Removing equal layout and compositor offsets moves the raw floor
-      // while preserving every painted pixel. Measure the visible position.
-      const visualTop = -port.scrollTop + currentTranslate(transcript)
-      worstDownwardFrame = Math.max(worstDownwardFrame, visualTop - previousVisualTop)
-      previousVisualTop = visualTop
+      worstDownwardFrame = Math.max(worstDownwardFrame, previousTop - port.scrollTop)
+      previousTop = port.scrollTop
       const shift = currentTranslate(transcript)
       const runway = Number.parseFloat(transcript.style.marginBottom) || 0
       // While the temporary runway contributes to the scroll floor, an equal
@@ -3626,9 +3615,7 @@ describe('isGrowingChatNode', () => {
     vi.spyOn(status, 'getBoundingClientRect').mockReturnValue({ top: 160, bottom: 186 } as DOMRect)
     port.scrollTop = 400
 
-    // The shared clock first establishes its time base, then measures the
-    // geometry installed after render.
-    await act(() => vi.advanceTimersByTimeAsync(32))
+    await act(() => vi.advanceTimersByTimeAsync(16))
     const entered = currentTranslate(transcript)
     expect(entered).toBeGreaterThan(8)
 

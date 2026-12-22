@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
-import type { ThinkFoldPolicy } from '../src/fold-policy.ts'
+import { TypewriterAssistantNodeView } from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.tsx'
+import type { ThinkFoldPolicy } from '../components/smooth-stream/src/fold-policy.ts'
 
 afterEach(() => {
   cleanup()

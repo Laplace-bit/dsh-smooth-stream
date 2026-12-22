@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, vi } from 'vitest'
-import { FrameCoordinator } from '../src/client/FrameCoordinator.ts'
+import { FrameCoordinator } from '../components/smooth-stream/src/client/FrameCoordinator.ts'
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class {

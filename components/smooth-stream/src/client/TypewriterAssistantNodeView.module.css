@@ -1,0 +1,434 @@
+/*
+ * 字号与行高跟随 Host 的内容字体轴，所选回退值确保每个受支持的 Harness 版本
+ * 的渲染结果与其自身 assistant 根节点完全一致。
+ *
+ * 该轴由 Harness layout 插件发布到 `document.body`
+ * （`--dsh-content-font-size`），并由其主题样式表推导
+ * （`--dsh-content-font-delta: calc(size - 14px)`、
+ * `--dsh-content-font-size-secondary`、`--dsh-content-font-delta-secondary`）。
+ * 锁定版本 0.1.0-rc.6 的依赖树中没有任何包设置它们——rc.6 既没有 layout
+ * 插件，也没有主题插件——而 rc.6 自身的 assistant 根节点是硬编码的 `16px/28px`。
+ *
+ * 因此回退值必须是 rc.6 的值而非 14px：`var(size, 16px)` 配合
+ * `calc(24px + var(delta, 4px))` 在 rc.6 上得到 16px/28px（与其根节点一致），
+ * 在 0.1.5+ 上得到 Host 的实时值（Harness 自身写入的正是同一表达式）。
+ */
+.root {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size, 16px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 4px));
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.body > [data-turn-process-inline][hidden] {
+  margin-bottom: -16px;
+}
+
+.think {
+  display: flex;
+  flex-direction: column;
+}
+
+.thinkRow {
+  position: relative;
+  overflow: hidden;
+}
+
+.think[data-state='running'] .thinkRow::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 300px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--dsw-alias-bg-base) 60%, transparent) 55%,
+    transparent 100%
+  );
+  animation: dsh-smooth-stream-think-sweep 2.6s ease-out infinite;
+  pointer-events: none;
+}
+
+@keyframes dsh-smooth-stream-think-sweep {
+  0% { left: -300px; }
+  90%, 100% { left: 100%; }
+}
+
+.thinkLeading {
+  flex-shrink: 0;
+}
+
+.thinkChevron {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.thinkTitle {
+  font-weight: 400;
+}
+
+.thinkSeparator {
+  flex: none;
+  width: 2px;
+  height: 2px;
+  margin: 0 8px;
+  border-radius: 1px;
+  background: var(--dsw-alias-label-caption);
+}
+
+/*
+ * 思考文本使用次级层级，与 Harness 自身的 reasoning 行一致
+ * （`ui-chat/src/client/chat/ReasoningRow.module.css`）：比正文小一级，
+ * `secondary` 回退值在 Host 未发布字体轴时复现 rc.6 的硬编码 `14px/24px`。
+ */
+.thinkSummary {
+  min-width: 0;
+  overflow: hidden;
+  flex: 1 1 auto;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 14px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 4px));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thinkSummary[data-follow-end] {
+  text-overflow: clip;
+}
+
+.thinkBody {
+  /* 缩进到标题下方，标题起始于 leading（16 + delta）+ 6 的间隙。 */
+  padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 14px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 4px));
+  white-space: pre-wrap;
+  word-break: break-word;
+  /* 默认限高，这正是 `limited` 折叠高度的含义：思考内容一旦超过此高度，
+     盒子便自行滚动，而不是把对话向下推。选择“完整高度”会在下方加上
+     `data-unbounded`，解除上限，让对话跟随逻辑掌握滚动。
+     `--dsh-thinking-max-height` 可在不修改本文件的情况下调整该上限。 */
+  max-height: var(--dsh-thinking-max-height, 300px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.4)) transparent;
+  contain: layout;
+}
+
+/* 边界取实测的行首位置，绝不使用任意的源码偏移。不做固有尺寸猜测，
+   也不用离屏占位元素：所有源码始终保持排版状态。 */
+.thinkChunk {
+  display: block;
+  contain: layout style;
+}
+
+/* 完整高度偏好：块在原位增长，滚动位置由对话跟随逻辑掌握，
+   因此内部滚动盒随之消失。 */
+.thinkBody[data-unbounded] {
+  max-height: none;
+  overflow-y: visible;
+  overscroll-behavior: auto;
+  contain: none;
+}
+
+/* 仅限限高盒子：贴近上边缘的文字会融入推理卡片，而不是被卡片切掉。遮罩
+   无需知晓表面颜色，因此对两种主题以及带色调的会话记录都成立。
+   `data-scrolled` 控制其启用——静止时首行必须保持完全可读——而正文会
+   根据自身滚动位置维护该属性。
+
+   渐变区间刻意拉长并带缓动：短促的线性渐变看起来像带柔化边角的硬边，
+   而非渐隐。曲线前段上升较快，文字在前半段即恢复完整对比度，而最顶部
+   仍完全消失。`--dsh-thinking-fade-top` 可调整整个区间的长度。 */
+.thinkBody:not([data-unbounded])[data-scrolled] {
+  --dsh-smooth-stream-think-fade: var(--dsh-thinking-fade-top, 64px);
+  /* 用一个完整高度的渐变遮罩整个盒子。`mask-size` + `no-repeat` 看似更省，
+     但 CSS mask 会把遮罩图之外的区域当作透明：64px 条带以下的每一行都被
+     遮住，而布局仍保留完整高度，于是思考正文出现一大片空白。完整高度的
+     渐变在 ramp 以下是完全不透明的，只有顶部条带真正渐隐。 */
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #0000 0,
+    #00000047 calc(var(--dsh-smooth-stream-think-fade) * 0.25),
+    #0000009e calc(var(--dsh-smooth-stream-think-fade) * 0.5),
+    #000000db calc(var(--dsh-smooth-stream-think-fade) * 0.75),
+    #000 var(--dsh-smooth-stream-think-fade)
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #0000 0,
+    #00000047 calc(var(--dsh-smooth-stream-think-fade) * 0.25),
+    #0000009e calc(var(--dsh-smooth-stream-think-fade) * 0.5),
+    #000000db calc(var(--dsh-smooth-stream-think-fade) * 0.75),
+    #000 var(--dsh-smooth-stream-think-fade)
+  );
+}
+
+.thinkBody::-webkit-scrollbar {
+  width: 6px;
+}
+
+.thinkBody::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thinkBody::-webkit-scrollbar-thumb {
+  background-color: var(--dsw-alias-border-l4, rgba(128, 128, 128, 0.4));
+  border-radius: 3px;
+}
+
+.thinkBody::-webkit-scrollbar-thumb:hover {
+  background-color: var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.6));
+}
+
+.thinkTranslation {
+  margin-bottom: 10px;
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 4px));
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.thinkOriginal {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.25));
+  opacity: 0.85;
+}
+
+.thinkOriginalSummary {
+  cursor: pointer;
+  user-select: none;
+  font-size: var(--dsh-content-font-size-secondary, 12px);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.thinkOriginalBody {
+  margin-top: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/*
+ * AnimatedDisclosure 外观：复刻 harness DisclosureRow 的几何结构
+ * （[16px leading] gap 6 [title 14/24]），外加悬停时图标→箭头的预览效果。
+ */
+.disclosureRoot {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.disclosureRow {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  /* Harness 的 DisclosureRow 用同一表达式预留该行高度，因此
+   * disclosure 会随正文字号增长，而不会被裁切。 */
+  height: calc(24px + var(--dsh-content-font-delta, 0px));
+  min-width: 0;
+  cursor: pointer;
+}
+
+.disclosureLeading {
+  position: relative;
+  flex: none;
+  width: calc(16px + var(--dsh-content-font-delta, 0px));
+  height: calc(16px + var(--dsh-content-font-delta, 0px));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 6px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.disclosureLeading svg:not([data-state]) {
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
+}
+
+.disclosureIconIdle {
+  display: inline-flex;
+  opacity: 1;
+  transition: opacity 100ms ease;
+}
+
+.disclosureChevronHover {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.disclosureRow:hover .disclosureIconIdle {
+  opacity: 0;
+}
+
+.disclosureRow:hover .disclosureChevronHover {
+  opacity: 1;
+}
+
+.disclosureTitle {
+  flex: none;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  color: var(--dsw-alias-label-secondary);
+}
+
+/*
+ * 动画正文：单条 grid 轨道在 0fr <-> 1fr 之间过渡，因此高度会平滑滑向正文的
+ * 自然尺寸，无需测量像素目标。直接子元素按轨道裁剪；使用 `visibility`（而非
+ * display）使折叠状态的正文仍参与动画测量，同时退出无障碍树与 Tab 顺序——
+ * 展开时立即转为可见，隐藏则等待高度折叠完成。沿用 deepsuite 曲线 token，
+ * 并为独立组合场景提供回退值。
+ */
+.disclosureContent {
+  display: grid;
+  grid-template-rows: 1fr;
+  visibility: visible;
+  overflow: hidden;
+  transition:
+    grid-template-rows var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)),
+    visibility 0s;
+}
+
+.disclosureContent[data-collapsed] {
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition:
+    grid-template-rows var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)),
+    visibility 0s var(--ds-transition-duration, 0.2s);
+}
+
+@supports (transition-behavior: allow-discrete) {
+  .disclosureContent {
+    content-visibility: visible;
+    transition:
+      grid-template-rows var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)),
+      visibility 0s,
+      content-visibility var(--ds-transition-duration, 0.2s) allow-discrete;
+  }
+
+  .disclosureContent[data-collapsed] {
+    content-visibility: hidden;
+    transition:
+      grid-template-rows var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1)),
+      visibility 0s var(--ds-transition-duration, 0.2s),
+      content-visibility var(--ds-transition-duration, 0.2s) allow-discrete;
+  }
+}
+
+.disclosureContent[data-collapsed] > * {
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+
+/* 流结束时自动收起时直接吸附而不播放动画：跟随逻辑的结算弹簧
+ * 已在合成器层面吸收了高度变化，再用 grid 动画会让同一次收起
+ * 重复动画十几帧。 */
+.disclosureContent[data-no-transition] {
+  transition: none;
+}
+
+.disclosureContent > * {
+  min-height: 0;
+}
+
+.disclosureContent[data-collapsed] > * {
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .think[data-state='running'] .thinkRow::after {
+    animation: none;
+  }
+
+  .disclosureContent,
+  .disclosureContent[data-collapsed] {
+    transition: none;
+  }
+}
+
+.stopped {
+  align-self: flex-start;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.visuallyHidden {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  margin: -1px;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/*
+ * 跟随 host：走普通文档流。流式输出期间，assistant 节点负责跟随；最后一个
+ * 文本块在已结算队列排空期间接管（见 useConversationFollow）。
+ */
+.follow {
+  contain: layout style;
+  min-width: 0;
+}
+
+/*
+ * 允许行内代码在列表项内换行。Harness markdown 主题对单行代码样式使用
+ * `inline-flex`，但在 Chromium 中，inline-flex 盒子可能绘制出多个行盒，却不把
+ * 它们的完整高度计入经过裁剪的列表项行盒。保留代码的字体与内边距，改用普通
+ * 行内布局，使每个换行后的行都参与父列表项的几何计算。
+ */
+.root :not(pre) > code {
+  display: inline;
+  line-height: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  vertical-align: baseline;
+}
+
+/*
+ * 裁掉每个文本块上下两端的半行距，使行盒贴合字体的 ascent/descent 边缘。
+ * 使用 `text` 边缘而非 `cap alphabetic`，因为 assistant 文本以 CJK 为主，
+ * 按 cap height 裁剪会切掉表意文字字形。
+ */
+@supports (text-box-trim: trim-both) {
+  /* 列表项的行盒必须保留完整行距。换行的行内代码元素是一个 inline-flex
+   * 格式化上下文；Chromium 的 text-box-trim 可能把 li 的布局盒压缩到代码
+   * 绘制的第二行以下，使紧随其后的列表项从该行内部开始。
+   *
+   * 携带替换内容的块出于同样原因被排除，而且问题更严重。裁剪以块的
+   * *text* 边缘为基准，因此整个行内内容只是一个高 inline-block 的段落会
+   * 坍缩成单行文本：Harness 把工作区图片渲染为
+   * `<p><button class="imageButton"><img class="image"></button></p>`，而
+   * `vertical-align: middle`（内核 `MarkdownText.module.css`）会让完整图片盒
+   * （1200x800 源图对应 540x360）跨越这约 17px 的行。该段落于是只把文本行
+   * 贡献给文档流，下方标题和表格便会被布局到图片的绘制区域内，而图片又覆盖
+   * 其上方的段落。只要块内含有替换元素或行内代码，就保留完整行盒：带内边距
+   * 的碎片化行内代码在 Chromium 裁剪下也可能丢失相邻的 CJK 字形。
+   * 替换内容清单是上游清单（为修复 CJK 碎片化而包含 `code`）与
+   * fork 清单（`picture`、`svg`、`.katex`）的并集。 */
+  .root :is(p, h1, h2, h3, h4, h5, h6, blockquote):not(:has(img, picture, video, canvas, svg, iframe, object, embed, code, :global(.katex))) {
+    text-box-trim: trim-both;
+    text-box-edge: text;
+  }
+}

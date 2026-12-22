@@ -3,13 +3,13 @@ import {
   computeCompletionDrain,
   computeQueueReveal,
   PRESET_CONFIG,
-} from '../src/client/useSmoothStreamContent.ts'
+} from '../components/smooth-stream/src/client/useSmoothStreamContent.ts'
 import {
   computeFollowReserve,
   computeFollowRevealScale,
   computeFollowStep,
   FOLLOW_SETTLE_EPSILON_PX,
-} from '../src/client/teleprompterGlide.ts'
+} from '../components/smooth-stream/src/client/teleprompterGlide.ts'
 
 interface ThroughputResult {
   medianMs: number

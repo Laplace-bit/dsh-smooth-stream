@@ -7,18 +7,18 @@ import { Context } from '@deepseek-ai/cordis'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apply, inject } from '../src/client/index.ts'
-import { SmoothStreamCard, type SmoothStreamCardProps } from '../src/client/SmoothStreamCard.tsx'
-import type { SmoothStreamCardFace } from '../src/client/smooth-stream-card-controller.ts'
-import { en } from '../src/client/locales.ts'
-import { debugRuntime } from '../src/client/debugRuntime.ts'
+import { apply, inject } from '../components/smooth-stream/src/client/index.ts'
+import { SmoothStreamCard, type SmoothStreamCardProps } from '../components/smooth-stream/src/client/SmoothStreamCard.tsx'
+import type { SmoothStreamCardFace } from '../components/smooth-stream/src/client/smooth-stream-card-controller.ts'
+import { en } from '../components/smooth-stream/src/client/locales.ts'
+import { debugRuntime } from '../components/smooth-stream/src/client/debugRuntime.ts'
 import {
   STREAM_SETTINGS_RPC,
   STREAM_SETTINGS_RPC_CHANNEL,
   type StreamDebugSettingsView,
   type StreamSettingsView,
-} from '../src/settings-api.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
+} from '../components/smooth-stream/src/settings-api.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING } from '../components/smooth-stream/src/settings.ts'
 
 afterEach(() => {
   cleanup()
@@ -219,7 +219,7 @@ describe('smooth-stream settings card', () => {
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('unavailable'))
   })
   it('uses the standard theme-aware card surface tokens', () => {
-    const styles = readFileSync(join(process.cwd(), 'src/client/SmoothStreamCard.module.css'), 'utf8')
+    const styles = readFileSync(join(process.cwd(), 'components/smooth-stream/src/client/SmoothStreamCard.module.css'), 'utf8')
 
     expect(styles).toContain('border: 1px solid var(--dsw-alias-border-l2)')
     expect(styles).toContain('background: var(--dsw-alias-bg-layer-3)')
@@ -231,21 +231,21 @@ describe('smooth-stream settings card', () => {
     expect(inject).toEqual(['slots'])
   })
 
-  it('registers and removes its configuration on the real bundle slot', async () => {
+  it('registers and removes its configuration on the native component row slot', async () => {
     const { ctx, slots } = await bench()
     slots.register({ name: 'root', children: {
-      'plugins.bundle.config': { kind: 'keyed', scope: 'root' },
+      'plugins.row.config': { kind: 'keyed', scope: 'root' },
       'plugins.item': { kind: 'list', scope: 'root' },
     } } as never, () => null)
     const fiber = ctx.plugin({ inject: [...inject], apply })
     await fiber.await()
-    const entries = slots.entries('plugins.bundle.config' as never)
-    expect(entries.map(entry => entry.options.key)).toEqual(['dsh-smooth-stream'])
+    const entries = slots.entries('plugins.row.config' as never)
+    expect(entries.map(entry => entry.options.key)).toEqual(['dsh-smooth-stream#smooth-stream'])
     expect(slots.entries('plugins.item' as never)).toHaveLength(0)
     const face = (entries[0]!.inject as unknown as () => SmoothStreamCardFace)()
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     await fiber.dispose()
-    expect(slots.entries('plugins.bundle.config' as never)).toHaveLength(0)
+    expect(slots.entries('plugins.row.config' as never)).toHaveLength(0)
   })
 
   it('registers the namespace as the keyed slot key for the configurable tab', async () => {
