@@ -2,7 +2,12 @@ import { useLayoutEffect, useRef } from 'react'
 
 // 推理与正文分属不同的 React 行，必须共用同一条高度下限。
 // 在收缩发生前保留布局空间，避免浏览器先钳制 scrollTop 再被跟随器拉回。
-const floors = new WeakMap<HTMLElement, { acquire: () => () => void }>()
+interface FloorHolder {
+  acquire: () => () => void
+  /** Release the held floor while an explicit disclosure collapse shrinks the flow. */
+  yieldForCollapse: () => () => void
+}
+const floors = new WeakMap<HTMLElement, FloorHolder>()
 
 function holdBottom(body: HTMLElement) {
   const port = body.closest<HTMLElement>('[data-conversation-scroll]')
@@ -20,6 +25,10 @@ function holdBottom(body: HTMLElement) {
   let width = port.clientWidth
   let height = port.clientHeight
   let suspended = false
+  // While a disclosure owns a height transition its contraction is intentional:
+  // the viewport must stay at the shrinking floor instead of leaving a blank
+  // band of held space under the conversation until the stream ends.
+  let collapses = 0
   const reset = () => {
     if (owned && flow.style.minHeight === owned) flow.style.minHeight = original
     owned = ''
@@ -31,6 +40,12 @@ function holdBottom(body: HTMLElement) {
   }
   let measured = 0
   const pin = () => {
+    if (collapses > 0) {
+      // Keep the baseline moving down with the collapsing content; pinning
+      // resumes only after the transition has handed control back.
+      peak = measured
+      return
+    }
     if (document.hidden || !height || port.scrollHeight <= height) return
     if (port.scrollHeight - height - port.scrollTop > 2) return
     if (suspended || measured <= peak || (owned && owned !== flow.style.minHeight)) return
@@ -75,8 +90,31 @@ function holdBottom(body: HTMLElement) {
       }, 420)
     }
   }
-  floors.set(flow, { acquire })
+  const yieldForCollapse = () => {
+    collapses += 1
+    reset()
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      collapses = Math.max(0, collapses - 1)
+    }
+  }
+  floors.set(flow, { acquire, yieldForCollapse })
   return acquire()
+}
+
+/**
+ * Let an in-progress disclosure collapse take the layout floor with it.
+ * Returns a disposer to call once the transition has finished (or was cancelled).
+ */
+export function yieldStreamFloorFor(inside: Element | null): () => void {
+  if (inside === null) return () => {}
+  const port = inside.closest<HTMLElement>('[data-conversation-scroll]')
+  const flow = port?.querySelector<HTMLElement>('[data-chat-transcript]')
+    ?? port?.querySelector<HTMLElement>('[data-chat-flow]')
+  const holder = flow === null || flow === undefined ? undefined : floors.get(flow)
+  return holder === undefined ? () => {} : holder.yieldForCollapse()
 }
 
 // Host 负责贴底时，限制外层每帧新增的高度，内层仍按自然高度排版。

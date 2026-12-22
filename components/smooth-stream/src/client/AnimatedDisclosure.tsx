@@ -5,8 +5,9 @@
 // children}`），插件无法就地改变这一点，因此这个分支镜像了它的 DOM 结构和
 // `data-disclosure-row` 约定：基于行属性的 host 样式和 Think 外壳照常工作。
 
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { IconChevronDown } from './harnessIcons.ts'
+import { yieldStreamFloorFor } from './useStreamGrowth.ts'
 import css from './TypewriterAssistantNodeView.module.css'
 
 /** 把可选的覆盖类名拼接在外壳默认类名之后。 */
@@ -54,6 +55,13 @@ export function AnimatedDisclosure({
 }: AnimatedDisclosureProps) {
   const track = useRef<HTMLDivElement>(null)
   const [retainBody, setRetainBody] = useState(open)
+  // A closing disclosure must be allowed to take the streaming layout floor
+  // down with it; otherwise the held floor stays behind as a blank band below
+  // the conversation until the stream's grace timer expires.
+  useLayoutEffect(() => {
+    if (open || !retainBody) return
+    return yieldStreamFloorFor(track.current)
+  }, [open, retainBody])
   useEffect(() => {
     if (open) {
       setRetainBody(true)
