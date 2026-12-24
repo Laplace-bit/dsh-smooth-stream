@@ -137,6 +137,52 @@ function contentEditableCaretRect(
   return null
 }
 
+// 长文本的编辑区可能远高于可见输入框。逐轴求交，兼容外层滚动与嵌套裁剪。
+export function cursorViewport(field: CursorField, box: DOMRectReadOnly) {
+  let { left, top, right, bottom } = box
+  for (let parent = field.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+    const style = getComputedStyle(parent)
+    const card = parent.hasAttribute('data-composer-card')
+    const clipX = card || (style.overflowX && style.overflowX !== 'visible')
+    const clipY = card || (style.overflowY && style.overflowY !== 'visible')
+    if (!clipX && !clipY) continue
+    const bounds = parent.getBoundingClientRect()
+    if (clipX) {
+      const x = bounds.left + parent.clientLeft
+      left = Math.max(left, x)
+      right = Math.min(right, x + parent.clientWidth)
+    }
+    if (clipY) {
+      const y = bounds.top + parent.clientTop
+      top = Math.max(top, y)
+      bottom = Math.min(bottom, y + parent.clientHeight)
+    }
+  }
+  return { left, top, right, bottom }
+}
+
+// 浏览器已移动选区但没有滚动外层输入框时，只补齐被裁掉的行，不滚动会话。
+export function revealComposerLine(field: CursorField, box: DOMRect, direction: -1 | 1): boolean {
+  const card = field.closest('[data-composer-card]')
+  if (!card || !field.matches('[data-composer-input],textarea')) return false
+  const caret = measurePosition(field, box)
+  if (!caret) return false
+  const { top, bottom } = cursorViewport(field, box)
+  if (bottom <= top) return false
+  const line = Number.parseFloat(getComputedStyle(field).lineHeight) || caret.height
+  const margin = Math.max(0, (line - caret.height) / 2)
+  const delta = direction < 0 ? Math.floor(caret.y - margin - top) : Math.ceil(caret.y + caret.height + margin - bottom)
+  if (!Number.isFinite(delta) || direction * delta <= 0) return false
+  for (let node: HTMLElement | null = field; node && node !== card.parentElement; node = node.parentElement) {
+    if (node.scrollHeight <= node.clientHeight || !/^(auto|scroll|overlay|hidden)$/.test(getComputedStyle(node).overflowY)) continue
+    const before = node.scrollTop
+    const step = direction * Math.min(Math.abs(delta), Math.ceil(line))
+    node.scrollTo({ top: before + step, behavior: 'instant' })
+    if (node.scrollTop !== before) return true
+  }
+  return false
+}
+
 /**
  * 镜像元素测量：复刻输入字段的字体，在光标偏移处放置一个标记，
  * 然后读取其屏幕坐标。
@@ -168,6 +214,8 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
     }
     const rangeRect = contentEditableCaretRect(el, range, computed.direction, lineHeight)
     const hasRangeRect = rangeRect !== null && usableRect(rangeRect)
+    // 非空长文的起点并非选区位置；测量暂时失败时不能据此回滚到首行。
+    if (!hasRangeRect && el.textContent) return null
     const cursorHeight = Math.max(2, fontSize * 1.05)
     const cursorWidth = Math.min(2, Math.max(1, fontSize * 0.08))
     const inlineBoxHeight = hasRangeRect && rangeRect !== null
@@ -175,27 +223,6 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
     const lineTop = hasRangeRect && rangeRect !== null ? rangeRect.top : rect.top + paddingTop
     const x = hasRangeRect && rangeRect !== null ? rangeRect.left : rect.left + paddingLeft
     const cursorTop = lineTop + Math.max(0, (inlineBoxHeight - cursorHeight) / 2) + 1
-    // CodeMirror 会把 .cm-content 拉伸到整个文档的高度和宽度——
-    // 真正的视口是 .cm-scroller 祖先节点——因此内容自身的矩形
-    // 永远不会裁剪已滚出视野的光标。当字段位于 scroller 内时
-    // 与其求交（对 composer 而言是空操作）。
-    let clipLeft = rect.left
-    let clipTop = rect.top
-    let clipRight = rect.right
-    let clipBottom = rect.bottom
-    if (typeof el.closest === 'function') {
-      const scroller = el.closest('.cm-scroller')
-      if (scroller !== null) {
-        const scrollerRect = scroller.getBoundingClientRect()
-        clipLeft = Math.max(clipLeft, scrollerRect.left)
-        clipTop = Math.max(clipTop, scrollerRect.top)
-        clipRight = Math.min(clipRight, scrollerRect.right)
-        clipBottom = Math.min(clipBottom, scrollerRect.bottom)
-      }
-    }
-    if (x < clipLeft - 1 || x > clipRight + 1 || cursorTop < clipTop - 1 || cursorTop > clipBottom - 1) {
-      return null
-    }
     return {
       x: Math.round(x * 10) / 10,
       y: Math.round(cursorTop * 10) / 10,
@@ -273,10 +300,6 @@ export function measurePosition(el: CursorField, measuredRect?: DOMRectReadOnly)
   const x = rect.left + borderLeft + paddingLeft + markerRect.left - mirrorRect.left - el.scrollLeft
   text.data = ''
 
-  // 滚出视野的行以及视口外的位置会隐藏光标。
-  if (x < rect.left - 1 || x > rect.right + 1 || cursorTop < rect.top - 1 || cursorTop > rect.bottom - 1) {
-    return null
-  }
   return {
     x: Math.round(x * 10) / 10,
     y: Math.round(cursorTop * 10) / 10,

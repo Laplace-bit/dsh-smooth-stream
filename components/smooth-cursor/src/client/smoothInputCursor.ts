@@ -1,5 +1,5 @@
 import { INPUT_SELECTOR, fieldOf, isSupportedField, type CursorField } from './smoothCursorFields.ts'
-import { disposeCursorGeometry, measurePosition } from './smoothCursorGeometry.ts'
+import { cursorViewport, disposeCursorGeometry, measurePosition, revealComposerLine } from './smoothCursorGeometry.ts'
 
 /*---------------------------------------------------------------------------------------------
  * 光标过渡与平滑闪烁的 CSS 改编自 Microsoft VS Code。
@@ -88,9 +88,10 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
   style.textContent = CSS.replace(`translate ${CARET_TRANSITION_MS}ms`, `translate ${duration}ms`)
   if (!style.isConnected) document.head.appendChild(style)
 
-  const anchorSupported = !!window.CSS?.supports?.('anchor-name', '--dsh-caret-probe')
+  const canAnchor = !!window.CSS?.supports?.('anchor-name', '--dsh-caret-probe')
     && window.CSS.supports('position-anchor', '--dsh-caret-probe')
     && window.CSS.supports('left', 'anchor(left)')
+  let anchorSupported = canAnchor
   const anchorName = `--dsh-caret-${++anchorSequence}`
   let carrier: HTMLDivElement | undefined
   let binding: { field: CursorField; value: string; priority: string; applied: string } | undefined
@@ -134,6 +135,7 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
   let frame = 0
   let dirty = false
   let snap = true
+  let navigation: -1 | 0 | 1 = 0
   let following = false
   let lastMotionAt: number | undefined
   let lastBox: DOMRect | undefined
@@ -159,16 +161,18 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
     if (!cursor) {
       cursor = document.createElement('div')
       cursor.className = `${CURSOR_CLASS} dsh-hidden dsh-moving`
+      carrier = document.createElement('div')
+      carrier.className = `${CURSOR_CLASS}-carrier`
+      carrier.style.cssText = 'position:fixed;width:1px;height:1px;pointer-events:none;z-index:2147483647;left:0;top:0'
       if (anchorSupported) {
-        carrier = document.createElement('div')
-        carrier.className = `${CURSOR_CLASS}-carrier`
-        carrier.style.cssText = 'position:fixed;width:0;height:0;pointer-events:none;z-index:2147483647;left:anchor(left);top:anchor(top)'
+        carrier.style.left = 'anchor(left)'
+        carrier.style.top = 'anchor(top)'
         carrier.style.setProperty('position-anchor', anchorName)
         if (window.CSS.supports('position-visibility', 'anchors-visible')) carrier.style.setProperty('position-visibility', 'anchors-visible')
-        cursor.style.position = 'absolute'
-        carrier.appendChild(cursor)
-        document.body.appendChild(carrier)
-      } else document.body.appendChild(cursor)
+      }
+      cursor.style.position = 'absolute'
+      carrier.appendChild(cursor)
+      document.body.appendChild(carrier)
     }
     return cursor
   }
@@ -234,6 +238,7 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
   }
 
   const stop = (): void => {
+    navigation = 0
     cancelAnimationFrame(frame)
     frame = 0
     following = false
@@ -251,14 +256,20 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
 
   const updateCursor = (field: CursorField, box: DOMRect): void => {
     const caret = getCursor()
+    const { left, top, right, bottom } = cursorViewport(field, box)
     const position = measurePosition(field, box)
-    if (!position || ![position.x, position.y, position.height, position.width].every(Number.isFinite)) {
-      setNativeFallback(field)
+    const valid = position && [position.x, position.y, position.height, position.width].every(Number.isFinite)
+    setNativeFallback(valid ? undefined : field)
+    if (!position || !valid || right <= left || bottom <= top || position.x >= right || position.y >= bottom
+      || position.x + position.width <= left || position.y + position.height <= top) {
       caret.style.transitionProperty = 'none'
       caret.classList.add('dsh-hidden')
       return
     }
-    setNativeFallback()
+    // 裁剪静止的父层，而非正在插值的光标。长按方向键时滚动可打断任意一帧。
+    const x = left - (anchorSupported ? box.left : 0)
+    const y = top - (anchorSupported ? box.top : 0)
+    if (carrier) carrier.style.clipPath = `xywh(${x}px ${y}px ${right - left}px ${bottom - top}px)`
     const positionGeometry: CaretGeometry = {
       x: Math.round(position.x * 10) / 10,
       y: Math.round(position.y * 10) / 10,
@@ -315,13 +326,21 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
     }
     const contentChanged = changed(field)
     // 原生 anchor 承接纯位置移动，无需任何 JS rect 读取。
-    const box = anchorSupported && !dirty && !contentChanged && lastBox ? lastBox : field.getBoundingClientRect()
+    let box = anchorSupported && !dirty && !contentChanged && lastBox ? lastBox : field.getBoundingClientRect()
+    if (navigation && !composingField && revealComposerLine(field, box, navigation)) {
+      snap = true
+      box = field.getBoundingClientRect()
+    }
+    navigation = 0
     const moved = !lastBox || box.left !== lastBox.left || box.top !== lastBox.top
       || box.width !== lastBox.width || box.height !== lastBox.height
     if (lastMotionAt === undefined || moved || contentChanged) lastMotionAt = time
     if (dirty || contentChanged || (lastBox && (box.width !== lastBox.width || box.height !== lastBox.height))) {
       dirty = false
       updateCursor(field, box)
+    } else if (!anchorSupported && moved && carrier && measuredBox) {
+      const { left, top, right, bottom } = cursorViewport(field, box)
+      carrier.style.clipPath = `xywh(${left}px ${top}px ${Math.max(0, right - left)}px ${Math.max(0, bottom - top)}px)`
     }
     if (!anchorSupported && target && measuredBox && cursor) {
       const x = box.left - measuredBox.left
@@ -357,6 +376,13 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
     if (activeField !== field) {
       stop()
       activeField = field
+      // 聊天编辑区会随内容滚动，裁剪层必须留在视口坐标系，不能随文本一起移动。
+      const useAnchor = canAnchor && !field.closest('[data-composer-card]')
+      if (anchorSupported !== useAnchor) {
+        carrier?.remove()
+        carrier = cursor = undefined
+        anchorSupported = useAnchor
+      }
       lastBox = measuredBox = undefined
       target = undefined
       renderedTarget = undefined
@@ -386,6 +412,9 @@ export function installSmoothInputCursor(options: SmoothCursorOptions = {}): () 
     if (!field) return
     if (event.type === 'click') delete getCursor().dataset.clearJump
     activateField(field)
+    if (event.type === 'keydown' && event instanceof KeyboardEvent && !event.isComposing) {
+      navigation = event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0
+    } else if (event.type === 'click' || event.type === 'input') navigation = 0
   }
   const onAnyChange = (): void => { if (activeField) scheduleUpdate() }
   const onScroll = (event: Event): void => {
