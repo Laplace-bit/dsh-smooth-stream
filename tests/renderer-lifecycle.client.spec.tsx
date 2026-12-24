@@ -4,10 +4,10 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { apply, inject } from '../src/client/index.ts'
-import { STREAM_SETTINGS_RPC } from '../src/settings-api.ts'
-import { DEFAULT_STREAM_SETTINGS } from '../src/settings.ts'
-import type { SmoothStreamCardFace } from '../src/client/smooth-stream-card-controller.ts'
+import { apply, inject } from '../components/smooth-stream/src/client/index.ts'
+import { STREAM_SETTINGS_RPC } from '../components/smooth-stream/src/settings-api.ts'
+import { DEFAULT_STREAM_SETTINGS } from '../components/smooth-stream/src/settings.ts'
+import type { SmoothStreamCardFace } from '../components/smooth-stream/src/client/smooth-stream-card-controller.ts'
 
 const fibers: Array<ReturnType<Context['plugin']>> = []
 afterEach(async () => {

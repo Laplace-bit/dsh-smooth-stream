@@ -1,7 +1,7 @@
 {
   "name": "dsh-smooth-stream",
-  "version": "0.8.0",
-  "description": "Fluid streaming rendering and silky scrolling for DeepSeek Harness replies, including Markdown, code blocks, tables, and tool results.",
+  "version": "0.8.4",
+  "description": "Independent smooth output, caret, and message bubble components for DeepSeek Harness.",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@11.23.0",
@@ -44,12 +44,9 @@
       "types": "./src/index.ts",
       "default": "./lib/index.js"
     },
-    "./client": {
-      "types": "./src/client/index.ts",
-      "default": "./lib/client.js"
-    },
     "./src/*": "./src/*",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "lib/**/*.js",
@@ -57,43 +54,34 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     "src/**/*.css",
+    "components/**",
+    "shared/**",
+    "locale/*.json",
     "cordis.patch.yml",
     "README.md",
     "README.en.md",
-    "LICENSE"
+    "LICENSE",
+    "LICENSE.vscode.txt"
   ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-client-runtime",
-        "@deepseek-ai/dsh-client-ui-conversation",
-        "@deepseek-ai/dsh-client-locale",
-        "@deepseek-ai/dsh-client-connection",
-        "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-settings-plugins"
-      ]
     }
+  },
+  "dependencies": {
+    "dsh-smooth-output": "file:components/smooth-stream",
+    "dsh-smooth-cursor": "file:components/smooth-cursor",
+    "dsh-smooth-bubble": "file:components/smooth-bubble"
   },
   "scripts": {
     "benchmark": "node scripts/run-stream-benchmark.mjs",
     "build": "tsdown",
     "dev:watch": "tsdown --watch",
-    "host:sync": "pnpm build && node scripts/check-lib-fresh.mjs",
-    "build:repro": "esbuild repro/main.tsx --bundle --format=esm --platform=browser --loader:.css=local-css --alias:@deepseek-ai/dsh-client-runtime=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-runtime/client=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-ui-primitives=./repro/shims/primitives.tsx --outfile=repro/bundle.js",
-    "build:stress": "esbuild repro/stress-120fps.tsx --bundle --format=esm --platform=browser --loader:.css=local-css --alias:@deepseek-ai/dsh-client-runtime=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-runtime/client=./repro/shims/client-runtime.ts --alias:@deepseek-ai/dsh-client-ui-primitives=./repro/shims/primitives.tsx --outfile=repro/stress-120fps.bundle.js",
-    "stress:120fps": "node scripts/stress-test-120fps.mjs",
-    "test:rebound": "node scripts/verify-y-rebound.mjs",
+    "host:sync": "pnpm build && node scripts/check-lib-fresh.mjs && pnpm check:externals",
+    "check:externals": "node scripts/check-external-exports.mjs && node scripts/check-external-exports.mjs --bundle components/smooth-cursor/lib/client.js && node scripts/check-external-exports.mjs --bundle components/smooth-bubble/lib/client.js",
     "prepare": "tsdown",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json --pretty false",
-    "test:smooth": "node scripts/verify-y-rebound.mjs && node scripts/probe-tailbob.mjs 1200 20 && node scripts/verify-overflow.mjs --runs 3",
-    "verify:plugins-page": "node scripts/verify-plugins-page.mjs",
-    "probe:overlap": "node scripts/probe-overlap.mjs",
-    "probe:stability": "node scripts/verify-follow-stability.mjs"
+    "typecheck": "tsc -p tsconfig.json --pretty false"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.1",
@@ -115,7 +103,10 @@
     "@deepseek-ai/dsh-client-locale": {
       "optional": true
     },
-    "@deepseek-ai/dsh-client-runtime": {
+    "@deepseek-ai/dsh-client-store": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-client-ui-chat": {
       "optional": true
     },
     "@deepseek-ai/dsh-client-ui-attachment": {
@@ -150,6 +141,7 @@
     "@deepseek-ai/dsh-client-runtime": "0.1.0-rc.6",
     "@deepseek-ai/dsh-client-store": "0.1.2-alpha.3",
     "@deepseek-ai/dsh-client-ui-attachment": "0.1.0-rc.6",
+    "@deepseek-ai/dsh-client-ui-chat": "0.1.2-alpha.3",
     "@deepseek-ai/dsh-client-ui-conversation": "0.1.0-rc.6",
     "@deepseek-ai/dsh-client-ui-primitives": "0.1.2-alpha.3",
     "@deepseek-ai/dsh-client-ui-settings": "0.1.0-rc.6",
@@ -165,7 +157,6 @@
     "esbuild": "^0.28.2",
     "jsdom": "^26.1.0",
     "lightningcss": "^1.30.1",
-    "playwright-core": "^1.62.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tsdown": "^0.22.2",

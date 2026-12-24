@@ -23,9 +23,15 @@
     "src/**/*.ts",
     "src/**/*.tsx",
     "src/**/*.d.ts",
+    "components/**/*.ts",
+    "components/**/*.tsx",
+    "shared/**/*.ts",
     "tests/**/*.ts",
     "tests/**/*.tsx",
     "tsdown.config.ts",
     "vitest.config.ts"
+  ],
+  "exclude": [
+    "tests/shims/**"
   ]
 }

@@ -1,7 +1,7 @@
 import { StrictMode } from 'react'
 import { cleanup, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { useFpsGuard } from '../src/client/useFpsGuard.ts'
+import { useFpsGuard } from '../components/smooth-stream/src/client/useFpsGuard.ts'
 
 const observers: Array<{ connected: boolean }> = []
 afterEach(() => {

@@ -1,0 +1,40 @@
+/*
+ * 不透明的 Agent 行（工具、重试、上下文等）无法复用
+ * assistant 的逐字符队列。这里采用单次、对合成器友好的揭示动画：
+ * 该行以轻微的上升/淡入加左到右遮罩出现，呼应
+ * assistant 的阅读节奏，而不重新逐字打印状态文本或倒计时。
+ */
+.surface {
+  min-width: 0;
+}
+
+.surface[data-entrance='active'] {
+  animation: dsh-smooth-stream-agent-row-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  will-change: opacity;
+}
+
+@keyframes dsh-smooth-stream-agent-row-in {
+  0% {
+    opacity: 0;
+    clip-path: inset(0 100% 0 0);
+  }
+
+  55% {
+    opacity: 1;
+    clip-path: inset(0 18% 0 0);
+  }
+
+  100% {
+    opacity: 1;
+    clip-path: inset(0 0 0 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .surface[data-entrance='active'] {
+    animation: none;
+    opacity: 1;
+    clip-path: none;
+    will-change: auto;
+  }
+}

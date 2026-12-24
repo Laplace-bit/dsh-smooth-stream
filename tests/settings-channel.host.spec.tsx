@@ -15,10 +15,10 @@ import * as DshSettings from '@deepseek-ai/dsh-settings'
 const { SettingsProvider } = DshSettings
 type SettingsNamespace = DshSettings.SettingsNamespace
 import { afterEach, describe, expect, it } from 'vitest'
-import { STREAM_PACKAGE_VERSION } from '../src/package-meta.ts'
-import { apply, Config } from '../src/plugin.ts'
-import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../src/settings-api.ts'
-import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS } from '../src/settings.ts'
+import { STREAM_PACKAGE_VERSION } from '../shared/package-meta.ts'
+import { apply, Config } from '../components/smooth-stream/src/plugin.ts'
+import { STREAM_SETTINGS_RPC, STREAM_SETTINGS_RPC_CHANNEL } from '../components/smooth-stream/src/settings-api.ts'
+import { DEFAULT_STREAM_SETTINGS, STREAM_SETTINGS_NS } from '../components/smooth-stream/src/settings.ts'
 
 /** In-memory settings provider -- same shape as the Harness's own specs. */
 class MemorySettings extends SettingsProvider {
@@ -187,10 +187,10 @@ describe('smooth-stream settings channel fallback', () => {
       thinkRunning: 'expanded',
     })
     expect(JSON.parse(write.body)).toMatchObject({
-      result: { ok: true, value: { enabled: false, controlScroll: true } },
+      result: { ok: true, value: { enabled: false, controlScroll: false, thinkRunning: 'expanded' } },
     })
     expect(host.ctx.settings.get(STREAM_SETTINGS_NS as SettingsNamespace))
-      .toMatchObject({ enabled: false, controlScroll: true })
+      .toMatchObject({ enabled: false, controlScroll: false, thinkRunning: 'expanded' })
 
     await host.dispose()
     mounted.pop()
@@ -283,11 +283,11 @@ describe('smooth-stream settings channel on dsh 0.2.x', () => {
     expect(view).toMatchObject({ writable: false, controlScroll: false, enabled: true })
   })
 
-  it('restores the takeover when the overlay config asks for it', async () => {
+  it('keeps native scrolling when a legacy overlay asks for takeover', async () => {
     const host = await mountHost02({ controlScroll: true })
     mounted.push(host.dispose)
     const view = await readView(host.routes)
-    expect(view).toMatchObject({ writable: false, controlScroll: true })
+    expect(view).toMatchObject({ writable: false, controlScroll: false })
   })
 
   it('waits for connection instead of mounting an unauthenticated modern channel', async () => {

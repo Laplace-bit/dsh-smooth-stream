@@ -1,7 +1,7 @@
 # Applied when this package appears in a profile's dsh.profile.bundles list.
 - insert:
     - id: smooth-stream
-      name: dsh-smooth-stream
+      name: dsh-smooth-output
       config:
         mode: typewriter
         preset: balanced
@@ -10,3 +10,7 @@
         maxScrollSpeedPxPerSec: 1000
         # Harness 0.1.7+: leave bottom-follow to the kernel by default; set true to restore the engine.
         controlScroll: false
+    - id: smooth-cursor
+      name: dsh-smooth-cursor
+    - id: smooth-bubble
+      name: dsh-smooth-bubble

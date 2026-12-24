@@ -7,23 +7,29 @@ import { Context } from '@deepseek-ai/cordis'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apply, inject } from '../src/client/index.ts'
-import { SmoothStreamCard, type SmoothStreamCardProps } from '../src/client/SmoothStreamCard.tsx'
-import type { SmoothStreamCardFace } from '../src/client/smooth-stream-card-controller.ts'
-import { en } from '../src/client/locales.ts'
-import { debugRuntime } from '../src/client/debugRuntime.ts'
+import { apply, inject } from '../components/smooth-stream/src/client/index.ts'
+import { SmoothStreamCard, type SmoothStreamCardProps } from '../components/smooth-stream/src/client/SmoothStreamCard.tsx'
+import type { SmoothStreamCardFace } from '../components/smooth-stream/src/client/smooth-stream-card-controller.ts'
+import { en } from '../components/smooth-stream/src/client/locales.ts'
+import { debugRuntime } from '../components/smooth-stream/src/client/debugRuntime.ts'
 import {
   STREAM_SETTINGS_RPC,
   STREAM_SETTINGS_RPC_CHANNEL,
   type StreamDebugSettingsView,
   type StreamSettingsView,
-} from '../src/settings-api.ts'
-import { DEFAULT_STREAM_DEBUG_TUNING } from '../src/settings.ts'
+} from '../components/smooth-stream/src/settings-api.ts'
+import { DEFAULT_STREAM_DEBUG_TUNING } from '../components/smooth-stream/src/settings.ts'
 
 afterEach(() => {
   cleanup()
   debugRuntime.resetRuntime()
 })
+
+function openCard(): void {
+  const header = screen.getByRole('button', { name: name => name.startsWith(en.title), expanded: false })
+  fireEvent.click(header)
+  expect(header.getAttribute('aria-expanded')).toBe('true')
+}
 
 /** One fold answer's radio, scoped to the group that owns it. */
 function foldRadio(group: string, option: string): HTMLElement {
@@ -203,7 +209,7 @@ describe('smooth-stream settings card', () => {
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     expect(face.hooks.smoothStreamCard.getSnapshot().logarithmicFade).toBe(true)
     render(<SmoothStreamCard {...cardProps(face)} />)
-    fireEvent.click(screen.getByRole('button', { name: /smooth stream/i }))
+    openCard()
     fireEvent.click(screen.getByRole('checkbox', { name: /logarithmic fade/i }))
     expect(face.hooks.smoothStreamCard.getSnapshot()).toMatchObject({ logarithmicFade: false, dirty: true })
     face.save()
@@ -219,7 +225,7 @@ describe('smooth-stream settings card', () => {
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('unavailable'))
   })
   it('uses the standard theme-aware card surface tokens', () => {
-    const styles = readFileSync(join(process.cwd(), 'src/client/SmoothStreamCard.module.css'), 'utf8')
+    const styles = readFileSync(join(process.cwd(), 'components/smooth-stream/src/client/SmoothStreamCard.module.css'), 'utf8')
 
     expect(styles).toContain('border: 1px solid var(--dsw-alias-border-l2)')
     expect(styles).toContain('background: var(--dsw-alias-bg-layer-3)')
@@ -231,21 +237,21 @@ describe('smooth-stream settings card', () => {
     expect(inject).toEqual(['slots'])
   })
 
-  it('registers and removes its configuration on the real bundle slot', async () => {
+  it('registers and removes its configuration on the native component row slot', async () => {
     const { ctx, slots } = await bench()
     slots.register({ name: 'root', children: {
-      'plugins.bundle.config': { kind: 'keyed', scope: 'root' },
+      'plugins.row.config': { kind: 'keyed', scope: 'root' },
       'plugins.item': { kind: 'list', scope: 'root' },
     } } as never, () => null)
     const fiber = ctx.plugin({ inject: [...inject], apply })
     await fiber.await()
-    const entries = slots.entries('plugins.bundle.config' as never)
-    expect(entries.map(entry => entry.options.key)).toEqual(['dsh-smooth-stream'])
+    const entries = slots.entries('plugins.row.config' as never)
+    expect(entries.map(entry => entry.options.key)).toEqual(['dsh-smooth-stream#smooth-stream'])
     expect(slots.entries('plugins.item' as never)).toHaveLength(0)
     const face = (entries[0]!.inject as unknown as () => SmoothStreamCardFace)()
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     await fiber.dispose()
-    expect(slots.entries('plugins.bundle.config' as never)).toHaveLength(0)
+    expect(slots.entries('plugins.row.config' as never)).toHaveLength(0)
   })
 
   it('registers the namespace as the keyed slot key for the configurable tab', async () => {
@@ -311,7 +317,7 @@ describe('smooth-stream settings card', () => {
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     render(<SmoothStreamCard {...cardProps(face)} />)
 
-    fireEvent.click(screen.getByRole('button', { name: /smooth stream/i }))
+    openCard()
     expect(screen.getByText('Development version 0.1.0')).toBeTruthy()
     expect(screen.getByRole('button', { name: en.update }).getAttribute('disabled')).not.toBeNull()
   })
@@ -334,7 +340,7 @@ describe('smooth-stream settings card', () => {
     })
     expect(call).toHaveBeenCalledWith(STREAM_SETTINGS_RPC_CHANNEL, STREAM_SETTINGS_RPC.write, {
       enabled: true,
-      controlScroll: true,
+      controlScroll: false,
       preset: 'silky',
       motionPreference: 'auto',
       thinkRunning: 'collapsed',
@@ -353,7 +359,7 @@ describe('smooth-stream settings card', () => {
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     render(<SmoothStreamCard {...cardProps(face)} />)
 
-    fireEvent.click(screen.getByRole('button', { name: /smooth stream/i }))
+    openCard()
     const radios = within(screen.getByRole('radiogroup', { name: en.motionPreference })).getAllByRole('radio')
     expect(radios).toHaveLength(3)
     expect(radios.map(radio => (radio as HTMLInputElement).checked)).toEqual([true, false, false])
@@ -415,7 +421,7 @@ describe('smooth-stream settings card', () => {
 
     expect(call).toHaveBeenCalledWith(STREAM_SETTINGS_RPC_CHANNEL, STREAM_SETTINGS_RPC.write, {
       enabled: false,
-      controlScroll: true,
+      controlScroll: false,
       preset: 'silky',
       motionPreference: 'auto',
       thinkRunning: 'expanded',
@@ -525,7 +531,7 @@ describe('smooth-stream settings card', () => {
     await vi.waitFor(() => expect(face.hooks.smoothStreamCard.getSnapshot().status).toBe('ready'))
     const card = render(<SmoothStreamCard {...cardProps(face)} />)
 
-    fireEvent.click(screen.getByRole('button', { name: /smooth stream/i }))
+    openCard()
     const enabled = screen.getByRole('checkbox', { name: new RegExp(`^${en.enabled}`) })
     const thinkExpanded = foldRadio(en.thinkRunning, en.foldExpanded)
     expect((enabled as HTMLInputElement).checked).toBe(false)
@@ -629,7 +635,7 @@ describe('smooth-stream settings card', () => {
     face.edit({ enabled: true })
     expect(face.hooks.smoothStreamCard.getSnapshot().enabled).toBe(false)
     render(<SmoothStreamCard {...cardProps(face)} />)
-    fireEvent.click(screen.getByRole('button', { name: /smooth stream/i }))
+    openCard()
 
     expect(screen.getByRole('checkbox', { name: new RegExp(`^${en.enabled}`) }).getAttribute('disabled'))
       .not.toBeNull()

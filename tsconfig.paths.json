@@ -350,8 +350,8 @@
       "@deepseek-ai/dsh-client-runtime": [
         "../deepseek-harness/packages/client/runtime/src"
       ],
-      "@deepseek-ai/dsh-client-runtime/client": [
-        "../deepseek-harness/packages/client/runtime/src/client"
+      "@deepseek-ai/dsh-client-store": [
+        "../deepseek-harness/packages/client/store/src"
       ],
       "@deepseek-ai/dsh-cordis-client-runner": [
         "../deepseek-harness/packages/extensions/cordis-client-runner/src"
@@ -385,6 +385,12 @@
       ],
       "@deepseek-ai/dsh-client-ui-conversation": [
         "../deepseek-harness/packages/client/ui-conversation/src"
+      ],
+      "@deepseek-ai/dsh-client-ui-chat": [
+        "../deepseek-harness/packages/client/ui-chat/src"
+      ],
+      "@deepseek-ai/dsh-client-ui-chat/client": [
+        "../deepseek-harness/packages/client/ui-chat/src/client"
       ],
       "@deepseek-ai/dsh-client-ui-tool": [
         "../deepseek-harness/packages/client/ui-tool/src"

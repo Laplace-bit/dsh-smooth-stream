@@ -206,9 +206,10 @@ export default defineConfig({
       'react/jsx-dev-runtime': resolve(root, 'node_modules/react/jsx-dev-runtime.js'),
       'react-dom': resolve(root, 'node_modules/react-dom'),
       'react-dom/client': resolve(root, 'node_modules/react-dom/client.js'),
-      '@deepseek-ai/dsh-client-runtime/client': resolve(root, 'repro/shims/client-runtime.ts'),
-      '@deepseek-ai/dsh-client-runtime': resolve(root, 'repro/shims/client-runtime.ts'),
-      '@deepseek-ai/dsh-client-store': resolve(root, 'repro/shims/client-runtime.ts'),
+      '@deepseek-ai/dsh-client-runtime/client': resolve(root, 'tests/shims/client-runtime.ts'),
+      '@deepseek-ai/dsh-client-runtime': resolve(root, 'tests/shims/client-runtime.ts'),
+      '@deepseek-ai/dsh-client-store': resolve(root, 'tests/shims/client-runtime.ts'),
+      '@deepseek-ai/dsh-client-locale/client': resolve(root, 'tests/shims/client-locale.ts'),
     },
   },
   test: {
@@ -228,6 +229,7 @@ export default defineConfig({
         plugins: [harnessPathsPlugin()].filter((plugin): plugin is Plugin => plugin !== null),
         test: {
           name: 'client',
+          server: { deps: { inline: [/@deepseek-ai\/dsh-client-/, /\/katex\//] } },
           environment: 'jsdom',
           include: ['tests/**/*.spec.tsx'],
           exclude: ['tests/**/*.host.spec.tsx'],

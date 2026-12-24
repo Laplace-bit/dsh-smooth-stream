@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { belongsToFlowPart, isFlowPartActiveTail, type AssistantStepPart } from '../src/client/flowPart.ts'
+import { belongsToFlowPart, isFlowPartActiveTail, type AssistantStepPart } from '../components/smooth-stream/src/client/flowPart.ts'
 
 /** Every block kind a Host may put on an assistant step, reasoning last. */
 const BLOCKS = [

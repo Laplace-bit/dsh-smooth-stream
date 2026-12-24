@@ -7,9 +7,9 @@
  */
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TypewriterAssistantNodeView } from '../src/client/TypewriterAssistantNodeView.tsx'
-import type { TurnProcessOwnerFace } from '../src/client/turn-process-face.d.ts'
-import type { ThinkFoldPolicy } from '../src/fold-policy.ts'
+import { TypewriterAssistantNodeView } from '../components/smooth-stream/src/client/TypewriterAssistantNodeView.tsx'
+import type { TurnProcessOwnerFace } from '../components/smooth-stream/src/client/turn-process-face.d.ts'
+import type { ThinkFoldPolicy } from '../components/smooth-stream/src/fold-policy.ts'
 
 type ViewProps = Parameters<typeof TypewriterAssistantNodeView>[0]
 

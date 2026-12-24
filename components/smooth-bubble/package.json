@@ -1,0 +1,25 @@
+{
+  "name": "dsh-smooth-bubble",
+  "version": "0.8.4",
+  "private": true,
+  "description": "Independent continuous bubble animation from composer to message.",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": { "types": "./src/index.ts", "default": "./lib/index.js" },
+    "./client": { "types": "./src/client/index.tsx", "default": "./lib/client.js" },
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": ["lib", "src", "locale"],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/schemastery": "*"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-connection", "@deepseek-ai/dsh-client-ui-plugin-manager"]
+    }
+  }
+}
