@@ -14,6 +14,7 @@ export const SEND_FLIGHT_MS = 520
 
 const ARC_SAMPLES = 400
 const TIMING = [0.35, 0.2, 0.5, 1] as const
+export const SEND_FLIGHT_EASING = `cubic-bezier(${TIMING.join(', ')})`
 
 export interface FlightBox {
   left: number
@@ -39,14 +40,7 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value))
 }
 
-/** 目标重定向（retarget）在起点与终点处的附加速度均为零。 */
-export function sendRetargetProgress(time: number, start: number): number {
-  const u = clamp01((time - start) / Math.max(1e-6, 1 - start))
-  return u * u * (3 - 2 * u)
-}
-
-// 气泡、历史行和输入框共用 64 等分的进度。仅缓存精确命中的采样点，
-// 不量化滚动修正等任意时刻的进度。
+// Cache the samples shared by successive bubble flights.
 const easeSamples: number[] = []
 export function sendFlightEase(t: number): number {
   if (t <= 0) return 0

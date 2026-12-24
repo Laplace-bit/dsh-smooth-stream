@@ -16,10 +16,11 @@ it('does not write when the tail is already pinned', () => {
   expect(out).toMatchObject({ write: null, lastMs: 1000, again: false })
 })
 
-it('lands the new bottom in the same frame after growth', () => {
+it('advances through intermediate positions after a burst', () => {
   const out = thinkTailFrame(PREVIOUS, view(0, 4000), 1000)
-  expect(out.write).toBe(4000)
-  expect(out.again).toBe(false)
+  expect(out.write).toBeGreaterThan(0)
+  expect(out.write).toBeLessThan(4000 - VIEWPORT_PX)
+  expect(out.again).toBe(true)
 })
 
 it('keeps a sub-pixel remainder pinned', () => {
@@ -27,20 +28,26 @@ it('keeps a sub-pixel remainder pinned', () => {
   expect(out.write).toBeNull()
 })
 
-it('keeps the tail flush with the bottom across a stream of wraps', () => {
+it('follows successive wraps without reversing and settles after the last wrap', () => {
   let scrollHeight = VIEWPORT_PX
   let scrollTop = 0
+  let previous = PREVIOUS
   for (let frame = 0; frame < 120; frame += 1) {
-    if (frame > 0 && frame % 5 === 0) scrollHeight += LINE_PX
-    const out = thinkTailFrame(PREVIOUS, view(scrollTop, scrollHeight), 1000 + frame * 16)
-    if (out.write !== null) scrollTop = out.write
-    expect(scrollHeight - scrollTop - VIEWPORT_PX).toBeLessThanOrEqual(THINK_TAIL_SETTLE_PX)
+    if (frame > 0 && frame < 90 && frame % 5 === 0) scrollHeight += LINE_PX
+    const out = thinkTailFrame(previous, view(scrollTop, scrollHeight), 1000 + frame * 16)
+    if (out.write !== null) {
+      expect(out.write).toBeGreaterThan(scrollTop)
+      expect(out.write).toBeLessThanOrEqual(scrollHeight - VIEWPORT_PX)
+      scrollTop = Math.round(out.write)
+    }
+    previous = out
   }
+  expect(scrollTop).toBe(scrollHeight - VIEWPORT_PX)
 })
 
 it('lands under reduced motion as well', () => {
   const out = thinkTailFrame(PREVIOUS, view(0, 4000, true), 1000)
-  expect(out.write).toBe(4000)
+  expect(out.write).toBe(4000 - VIEWPORT_PX)
 })
 
 it('has a sub-pixel settle threshold', () => {

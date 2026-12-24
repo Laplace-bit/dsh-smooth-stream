@@ -1,4 +1,4 @@
-import { SEND_FLIGHT_MS, sendFlightEase, sendRetargetProgress } from './sendFlightGeometry.ts'
+import { SEND_FLIGHT_EASING, SEND_FLIGHT_MS } from './sendFlightGeometry.ts'
 
 interface Offset { x: number; y: number }
 interface RowSnapshot { element: HTMLElement; key: string | undefined; left: number; top: number }
@@ -32,36 +32,50 @@ export function createSendTranscript() {
     return flow === null ? undefined : `flow:${flow}`
   }
 
-  const surfacesOf = (port: HTMLElement): HTMLElement[] => {
+  // Walk the tail lazily so older offscreen turns need no layout reads.
+  function* surfacesOf(port: HTMLElement): Generator<HTMLElement> {
     const root = port.querySelector<HTMLElement>('[data-chat-transcript]') ?? port.querySelector<HTMLElement>('[data-chat-flow]')
-    if (root === null) return []
-    const surfaces: HTMLElement[] = []
-    const visit = (container: HTMLElement): void => {
-      for (const child of container.children) {
+    if (root === null) return
+    function* visit(container: HTMLElement): Generator<HTMLElement> {
+      for (let child = container.lastElementChild; child !== null; child = child.previousElementSibling) {
         if (!(child instanceof HTMLElement)) continue
-        // Host slot 和按 Turn 的 flow 可能是 display:contents。它们自身没有
-        // paint box，但内含真正带锚点的消息。
         if (!child.hasAttribute('data-chat-anchor-key') && (
           child.hasAttribute('data-chat-flow') || child.getAttribute('data-slot') === 'conversation.chat.flow'
           || getComputedStyle(child).display === 'contents'
           || child.querySelector('[data-chat-anchor-key], [data-chat-flow]') !== null
-        )) visit(child)
-        else surfaces.push(child)
+        )) yield* visit(child)
+        else yield child
       }
     }
-    visit(root)
-    return surfaces
+    yield* visit(root)
   }
 
-  const capture = (emptyConversation = false): void => {
+  const findRows = (port: HTMLElement, missing: Set<string>): Map<string, HTMLElement> => {
+    const found = new Map<string, HTMLElement>()
+    if (missing.size === 0) return found
+    for (const surface of surfacesOf(port)) {
+      const key = keyOf(surface)
+      if (key !== undefined && missing.has(key)) found.set(key, surface)
+      if (found.size === missing.size) break
+    }
+    return found
+  }
+
+  const capture = (emptyConversation = false, owner?: HTMLElement | null): void => {
     snapshots.clear()
     if (emptyConversation) return
-    for (const port of document.querySelectorAll<HTMLElement>('[data-conversation-scroll]')) {
+    const ports = owner ? [owner] : document.querySelectorAll<HTMLElement>('[data-conversation-scroll]')
+    for (const port of ports) {
       const viewport = port.getBoundingClientRect()
+      if (viewport.width <= 0 || viewport.height <= 0) continue
       const rows: RowSnapshot[] = []
       for (const child of surfacesOf(port)) {
         const rect = child.getBoundingClientRect()
-        if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= viewport.top || rect.top >= viewport.bottom) continue
+        if (rect.width <= 0 || rect.height <= 0 || rect.top >= viewport.bottom) continue
+        if (rect.bottom <= viewport.top) {
+          if (rows.length > 0) break
+          continue
+        }
         rows.push({ element: child, key: keyOf(child), left: rect.left, top: rect.top })
         if (rows.length >= 64) break
       }
@@ -78,7 +92,7 @@ export function createSendTranscript() {
     snapshots.delete(port)
     active.get(port)?.stop()
     const scrollRange = Math.max(0, port.scrollHeight - port.clientHeight)
-    let scrollTop = port.scrollTop, scrollLeft = port.scrollLeft
+    const scrollTop = port.scrollTop
     const correctionRange = scrollRange + port.clientHeight * 4 + 10000
     // 原生平滑滚动与 scroll 事件可能在气泡已经在合成器上移动之后才到达。
     // 在 ScrollTimeline 上抵消原生滚动，使旧行即使在 JS 等待时也跟随气泡时钟。
@@ -93,26 +107,16 @@ export function createSendTranscript() {
     const rows = snapshot.rows.flatMap(row => {
       let element: HTMLElement | undefined = row.element
       if (!element.isConnected || !port.contains(element)) {
-        replacements ??= new Map(surfacesOf(port).flatMap(surface => {
-          const key = keyOf(surface)
-          return key === undefined ? [] : [[key, surface] as const]
-        }))
+        replacements ??= findRows(port, new Set(snapshot.rows.flatMap(item =>
+          item.key !== undefined && (!item.element.isConnected || !port.contains(item.element)) ? [item.key] : [])))
         element = row.key === undefined ? undefined : replacements.get(row.key)
       }
       if (element === undefined || typeof element.animate !== 'function') return []
-      const finalRect = element.getBoundingClientRect()
-      const initial = { x: row.left - finalRect.left, y: row.top - finalRect.top + landingTop - scrollTop }
       return [{
         element,
         key: row.key,
         sourceLeft: row.left, sourceTop: row.top,
-        initial,
         willChange: element.style.willChange,
-        offsetAt: (time: number): Offset => {
-          const remaining = 1 - sendFlightEase(time)
-          return { x: initial.x * remaining, y: initial.y * remaining }
-        },
-        keyframes: undefined as Keyframe[] | undefined,
         animation: undefined as Animation | undefined,
         correction: undefined as Animation | undefined,
       }]
@@ -122,14 +126,14 @@ export function createSendTranscript() {
     // 对话记录。逐行 FLIP 增量会让原生折叠/行替换变成
     // 各自独立的轨迹，把“已编辑”项从文本处拉走。
     // 将可见组锚定到其最后一条持久消息，并共享其偏移量。
-    const anchor = [...rows].reverse().find(row => row.element.hasAttribute('data-chat-flow-kind')) ?? rows[0]!
-    const groupOffset = { ...anchor.initial }
-    for (const row of rows) {
-      Object.assign(row.initial, groupOffset)
-    }
-    // 只补偿本次发送尚未补齐的原生滚动。一旦
-    // 到达落点，后续的回复/折叠滚动就归 Host 管，
-    // 不得把消息再压回旧的尾部位置。
+    const anchor = rows.find(row => row.element.hasAttribute('data-chat-flow-kind')) ?? rows[rows.length - 1]!
+    const finalRect = anchor.element.getBoundingClientRect()
+    const initial = { x: anchor.sourceLeft - finalRect.left, y: anchor.sourceTop - finalRect.top + landingTop - scrollTop }
+    // Preserve Host transforms on groups that already have their own motion.
+    const useTransform = rows.every(row => {
+      const transform = getComputedStyle(row.element).transform
+      return !transform || transform === 'none'
+    })
     const remainingScroll = (): number => Math.min(0, port.scrollTop - landingTop)
     const reachedLanding = (): boolean => remainingScroll() >= -0.5
     const correctionFrames = (): Keyframe[] => [
@@ -150,8 +154,8 @@ export function createSendTranscript() {
         for (const row of rows) {
           row.correction?.cancel()
           row.correction = undefined
-          row.initial.y -= landingTop - scrollTop
         }
+        initial.y -= landingTop - scrollTop
         timeline = undefined
         landingTop = scrollTop
       }
@@ -200,28 +204,28 @@ export function createSendTranscript() {
       }
       releaseTimer = setTimeout(() => shift.stop(), releaseMs)
     }
-    const progress = (): number => Math.max(0, Math.min(1, Number(clock?.currentTime ?? 0) / SEND_FLIGHT_MS))
-    const frames = (offsetAt: (time: number) => Offset, from = 0): Keyframe[] => {
-      const values: Keyframe[] = []
-      const sample = (time: number, offset: number): Keyframe => {
-        const value = offsetAt(time)
-        // 叠加式的独立 translate 不会破坏输出跟随器的 transform。
-        return { offset, translate: `${value.x}px ${value.y}px`, composite: 'add' }
+    const sample = (value: Offset, offset: number): Keyframe => useTransform
+      ? { offset, transform: `translate3d(${value.x}px, ${value.y}px, 0)` }
+      : { offset, translate: `${value.x}px ${value.y}px`, composite: 'add' }
+    const endpoints = (): Keyframe[] => [
+      { ...sample(initial, 0), easing: SEND_FLIGHT_EASING },
+      sample({ x: 0, y: 0 }, 1),
+    ]
+    let keyframes = endpoints()
+    const updateFrames = (next: Keyframe[]): void => {
+      keyframes = next
+      for (const row of rows) {
+        const effect = row.animation?.effect as KeyframeEffect | null
+        effect?.setKeyframes(next)
       }
-      if (from > 0) values.push(sample(from, 0))
-      for (let index = 0; index <= 64; index++) {
-        const time = from + (1 - from) * index / 64
-        values.push(sample(time, time))
-      }
-      return values
     }
     type AnimatedRow = (typeof rows)[number]
     const animateRow = (row: AnimatedRow): void => {
       if (row.animation !== undefined) return
+      const property = useTransform ? 'transform' : 'translate'
       row.element.style.willChange = row.willChange === '' || row.willChange === 'auto'
-        ? 'translate' : `${row.willChange}, translate`
-      row.keyframes ??= frames(row.offsetAt)
-      const animation = row.element.animate(row.keyframes, { duration: SEND_FLIGHT_MS, easing: 'linear', fill: 'both' })
+        ? property : `${row.willChange}, ${property}`
+      const animation = row.element.animate(keyframes, { duration: SEND_FLIGHT_MS, easing: 'linear', fill: 'both' })
       row.animation = animation
       if (clock === undefined) {
         animation.pause()
@@ -256,10 +260,7 @@ export function createSendTranscript() {
       }))) return
       // 仅当被捕获的 OUTER 表层被移除时才重建。流式文本
       // 和嵌套工具更新已经依附于该父级，无需重新扫描各行。
-      const current = new Map(surfacesOf(port).flatMap(element => {
-        const key = keyOf(element)
-        return key === undefined ? [] : [[key, element] as const]
-      }))
+      const current = findRows(port, missing)
       for (const row of rows) {
         if (row.element.isConnected && port.contains(row.element)) continue
         const replacement = row.key === undefined ? undefined : current.get(row.key)
@@ -286,7 +287,7 @@ export function createSendTranscript() {
         const reference = anchor.element.isConnected ? anchor : rows.find(row => row.element.isConnected)
         if (reference === undefined) return
         const rect = reference.element.getBoundingClientRect()
-        const held = reference.animation === undefined ? { x: 0, y: 0 } : reference.offsetAt(0)
+        const held = reference.animation === undefined ? { x: 0, y: 0 } : initial
         const scrollOffset = timeline === undefined ? 0 : remainingScroll()
         const nativeLeft = rect.left - held.x
         const nativeTop = rect.top - held.y - scrollOffset
@@ -295,19 +296,13 @@ export function createSendTranscript() {
           y: reference.sourceTop - nativeTop + nextTop - port.scrollTop }
         const rangeChanged = nextTop !== landingTop
         landingTop = nextTop
-        scrollTop = port.scrollTop
-        scrollLeft = port.scrollLeft
-        for (const row of rows) {
-          if (rangeChanged) (row.correction?.effect as KeyframeEffect | null)?.setKeyframes(correctionFrames())
-          if (Math.abs(row.initial.x - offset.x) <= 0.1 && Math.abs(row.initial.y - offset.y) <= 0.1) continue
-          Object.assign(row.initial, offset)
-          row.offsetAt = time => {
-            const remaining = 1 - sendFlightEase(time)
-            return { x: row.initial.x * remaining, y: row.initial.y * remaining }
-          }
-          row.keyframes = frames(row.offsetAt)
-          ;(row.animation?.effect as KeyframeEffect | null)?.setKeyframes(row.keyframes)
+        if (rangeChanged) {
+          const correction = correctionFrames()
+          for (const row of rows) (row.correction?.effect as KeyframeEffect | null)?.setKeyframes(correction)
         }
+        if (Math.abs(initial.x - offset.x) <= 0.1 && Math.abs(initial.y - offset.y) <= 0.1) return
+        Object.assign(initial, offset)
+        updateFrames(endpoints())
       },
       playAlongside(master) {
         if (stopped) return
@@ -334,31 +329,10 @@ export function createSendTranscript() {
       scroll() {
         if (stopped) return
         if (clock === undefined) { shift.refresh(); return }
-        const dx = port.scrollLeft - scrollLeft
-        // ScrollTimeline 已经抵消了预测落点以下的滚动。
-        // 这里只吸收超过该落点的剩余增量；
-        // 若在钳制处丢弃全部增量，旧消息会在飞行中跳动。
-        const dy = timeline === undefined ? port.scrollTop - scrollTop
-          : Math.max(0, port.scrollTop - landingTop) - Math.max(0, scrollTop - landingTop)
-        scrollLeft = port.scrollLeft
-        scrollTop = port.scrollTop
-        if (finished) {
-          if (!releasing && reachedLanding()) shift.stop()
-          return
-        }
-        const at = progress()
-        if ((dx === 0 && dy === 0) || at >= 1) return
-        for (const row of rows) {
-          const previous = row.offsetAt
-          row.offsetAt = time => {
-            const value = previous(time)
-            const remaining = 1 - sendRetargetProgress(time, at)
-            return { x: value.x + dx * remaining, y: value.y + dy * remaining }
-          }
-          const effect = row.animation?.effect as KeyframeEffect | null
-          row.keyframes = frames(row.offsetAt, at)
-          effect?.setKeyframes(row.keyframes)
-        }
+        // The native scroll has already moved the painted rows. Replaying its
+        // delta as a positive transform would push them down mid-flight.
+        // ScrollTimeline still protects against a temporary loss of tail height.
+        if (finished && !releasing && reachedLanding()) shift.stop()
       },
       adopt(surface) {
         if (stopped || !finished || timeline === undefined || handoff.has(surface)) return

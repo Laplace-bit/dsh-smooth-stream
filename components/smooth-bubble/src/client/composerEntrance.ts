@@ -1,4 +1,4 @@
-import { SEND_FLIGHT_MS, sendFlightEase } from './sendFlightGeometry.ts'
+import { SEND_FLIGHT_MS, SEND_FLIGHT_EASING } from './sendFlightGeometry.ts'
 
 interface ComposerSnapshot {
   scope: HTMLElement
@@ -71,25 +71,29 @@ export function createComposerEntrance() {
     const dy = previous.rect.top - finalRect.top
     clearSnapshot()
     if (dy >= -0.5 || hasHostMovement(card, scope)) return
+    // Keep both endpoints self-contained so the browser can composite the card
+    // independently of the sticky seat and its changing layout.
+    const base = getComputedStyle(card).transform
+    const suffix = base && base !== 'none' ? ` ${base}` : ''
     const willChange = { value: card.style.getPropertyValue('will-change'), priority: card.style.getPropertyPriority('will-change') }
     const restore = (): void => {
       if (willChange.value === '') card.style.removeProperty('will-change')
       else card.style.setProperty('will-change', willChange.value, willChange.priority)
     }
-    card.style.setProperty('will-change', willChange.value === '' || willChange.value === 'auto'
-      ? 'translate' : `${willChange.value}, translate`, willChange.priority)
-    const frames: Keyframe[] = []
-    for (let index = 0; index <= 64; index++) {
-      const progress = index / 64
-      const remaining = 1 - sendFlightEase(progress)
-      frames.push({ offset: progress, translate: `${dx * remaining}px ${dy * remaining}px` })
+    if (!willChange.value.split(/,\s*/).includes('transform')) {
+      card.style.setProperty('will-change', willChange.value === '' || willChange.value === 'auto'
+        ? 'transform' : `${willChange.value}, transform`, willChange.priority)
     }
+    const frames: Keyframe[] = [
+      { transform: `translate3d(${dx}px, ${dy}px, 0)${suffix}` },
+      { transform: `translate3d(0px, 0px, 0)${suffix}` },
+    ]
     let animation: Animation
     try {
       // 在 paint 之前反向抵消 Host 的 layout 跳变，再把真实的可编辑
       // card 移到它的原生位置。无需克隆 input，也无需写 layout。
       animation = card.animate(frames, {
-        duration: SEND_FLIGHT_MS, easing: 'linear', fill: 'both', composite: 'add',
+        duration: SEND_FLIGHT_MS, easing: SEND_FLIGHT_EASING, fill: 'both', composite: 'replace',
       })
     } catch { restore(); return }
     let active = true

@@ -25,6 +25,39 @@ it('reserves the same task time column across digit and status changes', async (
   expect(document.querySelector('[data-plugin-css="smooth-task-time-column"]')).toBeNull()
 })
 
+it('avoids layout reads for an invisible subagent and resumes with the latest value', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
+  const panel = document.createElement('aside')
+  panel.dataset.subagentPanel = ''
+  panel.hidden = true
+  panel.innerHTML = '<span class="test_time">10秒</span>'
+  const label = panel.firstElementChild as HTMLElement
+  const read = vi.spyOn(label, 'getBoundingClientRect')
+  const start = vi.fn()
+  vi.spyOn(document, 'createRange').mockReturnValue({
+    setStart: start, setEnd() {}, getBoundingClientRect: () => new DOMRect(),
+  } as unknown as Range)
+  document.body.append(panel)
+  const stop = installRunningClock(() => true)
+  try {
+    for (let n = 11; n <= 15; n++) {
+      label.textContent = `${n}秒`
+      await Promise.resolve()
+    }
+    expect(read).not.toHaveBeenCalled()
+    panel.hidden = false
+    label.textContent = '16秒'
+    await Promise.resolve()
+    expect(read).toHaveBeenCalledOnce()
+    expect(start).toHaveBeenCalledWith(label.firstChild, 1)
+  } finally {
+    stop()
+    panel.remove()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
 it('rolls elapsed seconds independently in parallel subagent rows', async () => {
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }))
   const root = document.createElement('div')

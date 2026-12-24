@@ -11,6 +11,33 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('glides delayed layout growth after completion and releases the height cap', () => {
+  vi.useFakeTimers()
+  let resize: ResizeObserverCallback
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: ResizeObserverCallback) { resize = callback }
+    observe() {}
+    disconnect() {}
+  })
+  function Row({ active }: { active: boolean }) {
+    const ref = useStreamGrowth(active, true)
+    return <div><div ref={ref} /></div>
+  }
+  const view = render(<Row active />)
+  const host = view.container.firstElementChild as HTMLElement
+  const body = host.firstElementChild as HTMLElement
+  view.rerender(<Row active={false} />)
+  vi.advanceTimersByTime(100)
+  resize!([{ target: body, contentRect: new DOMRectReadOnly(0, 0, 0, 100),
+    borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [] }], {} as ResizeObserver)
+  vi.advanceTimersByTime(64)
+  expect(parseFloat(host.style.maxHeight)).toBeGreaterThan(0)
+  expect(parseFloat(host.style.maxHeight)).toBeLessThan(100)
+  vi.advanceTimersByTime(600)
+  expect(host.style.maxHeight).toBe('')
+  expect(host.style.overflow).toBe('')
+})
+
 it('holds a 13px contraction across assistant rows and releases on user scroll', () => {
   vi.useFakeTimers()
   const callbacks = new Map<Element, ResizeObserverCallback>()

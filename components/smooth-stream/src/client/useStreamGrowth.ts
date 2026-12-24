@@ -128,21 +128,12 @@ export function useStreamGrowth(active: boolean, enabled: boolean) {
     const from = pending.current
     pending.current = null
     if (!enabled || !body || !host || typeof ResizeObserver === 'undefined') return
-    if (!active) {
-      // 最后一次换行可能和输出结束发生在同一帧，收尾后恢复自然高度。
-      if (from === null || document.hidden || !host.animate) return
-      const height = body.getBoundingClientRect().height
-      if (height <= from + 0.5) return
-      const tail = host.animate({
-        maxHeight: [`${from}px`, `${height}px`],
-        overflow: ['clip', 'clip'],
-      }, { duration: 160, easing: 'cubic-bezier(.2,.65,.3,1)' })
-      return () => tail.cancel()
-    }
+    // Only extend a live stream. Never animate previously loaded history.
+    if (!active && from === null) return
     const releaseBottom = holdBottom(body)
     const { maxHeight, overflow } = host.style
-    let shown = body.getBoundingClientRect().height
-    let target = shown
+    let target = body.getBoundingClientRect().height
+    let shown = from === null || document.hidden ? target : Math.min(from, target)
     let width = body.clientWidth
     let velocity = 0
     let last = 0
@@ -170,11 +161,26 @@ export function useStreamGrowth(active: boolean, enabled: boolean) {
       }
       paint()
     }
-    paint()
+    let released = false
+    let releaseTimer: ReturnType<typeof setTimeout> | undefined
+    const scheduleRelease = () => {
+      if (active) return
+      clearTimeout(releaseTimer)
+      releaseTimer = setTimeout(() => {
+        if (frame && !document.hidden) scheduleRelease()
+        else release()
+      }, 480)
+    }
+    const follow = () => {
+      if (frame || target <= shown) return
+      last = performance.now()
+      frame = requestAnimationFrame(tick)
+    }
     const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return
+      if (!entry || released) return
       const size = entry.contentRect
-      const reflow = Math.abs(width - size.width) > 1
+      // A scrollbar appearing during a wrap can narrow the body by a few pixels.
+      const reflow = Math.abs(width - size.width) > 24
       width = size.width
       target = size.height
       // 不重播窗口缩放、折叠或后台恢复造成的布局变更。
@@ -184,19 +190,26 @@ export function useStreamGrowth(active: boolean, enabled: boolean) {
         velocity = 0
         shown = target
         paint()
-      } else if (!frame) {
-        last = performance.now()
-        frame = requestAnimationFrame(tick)
-      }
+      } else follow()
+      scheduleRelease()
     })
-    observer.observe(body)
-    return () => {
-      pending.current = shown
+    const release = () => {
+      if (released) return
+      released = true
+      clearTimeout(releaseTimer)
       releaseBottom?.()
       observer.disconnect()
       cancelAnimationFrame(frame)
       host.style.maxHeight = maxHeight
       host.style.overflow = overflow
+    }
+    paint()
+    follow()
+    observer.observe(body)
+    scheduleRelease()
+    return () => {
+      pending.current = released ? null : shown
+      release()
     }
   }, [active, enabled])
   return bodyRef

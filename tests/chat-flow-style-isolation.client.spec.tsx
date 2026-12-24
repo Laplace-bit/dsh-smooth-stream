@@ -45,6 +45,62 @@ function withHeight(row: HTMLElement, height: number): void {
 const settle = (): Promise<void> => new Promise((resolve) => { setTimeout(resolve, 0) })
 
 describe('flow row containment uses measured heights', () => {
+  it('uses the first resize delivery for large histories without forcing layout on mount', async () => {
+    let deliver!: ResizeObserverCallback
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { deliver = callback }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    try {
+      dispose = installChatFlowStyleIsolation()
+      const { slot } = flow()
+      const rows = Array.from({ length: 50 }, (_, i) => {
+        const row = document.createElement('div')
+        row.dataset.chatFlowKey = String(i)
+        withHeight(row, 24)
+        slot.append(row)
+        return row
+      })
+      await settle()
+      const first = rows[0]!
+      first.remove()
+      await settle()
+      deliver(rows.map(target => ({ target, borderBoxSize: [{ blockSize: 24 }] })) as unknown as ResizeObserverEntry[], {} as ResizeObserver)
+      expect(first.style.containIntrinsicSize).toBe('')
+      for (const row of rows.slice(1)) {
+        expect(row.getBoundingClientRect).not.toHaveBeenCalled()
+        expect(row.style.containIntrinsicSize).toBe('auto 24px')
+      }
+    } finally { vi.unstubAllGlobals() }
+  })
+  it('does not rescan history for sidebar updates and releases replaced rows', async () => {
+    const { column, row } = flow()
+    row.dataset.chatFlowKey = 'old'
+    withHeight(row, 24)
+    dispose = installChatFlowStyleIsolation()
+    const queries = vi.spyOn(document, 'querySelectorAll')
+    const sidebar = document.createElement('aside')
+    document.body.append(sidebar)
+    for (let n = 0; n < 5; n++) {
+      sidebar.innerHTML = `<span>${n}</span>`
+      await settle()
+    }
+    expect(queries.mock.calls.filter(([selector]) => selector.includes('data-chat-flow'))).toHaveLength(0)
+    expect(row.getBoundingClientRect).toHaveBeenCalledOnce()
+    column.remove()
+    const next = flow().row
+    next.dataset.chatFlowKey = 'next'
+    withHeight(next, 48)
+    await settle()
+    expect(next.style.containIntrinsicSize).toBe('auto 48px')
+    document.body.append(column)
+    await settle()
+    dispose?.()
+    dispose = undefined
+    expect(row.style.containIntrinsicSize).toBe('')
+  })
   it('opens containment with the row real height instead of a fixed placeholder', async () => {
     const { row } = flow()
     row.setAttribute('data-chat-flow-key', 'measured-row')
@@ -82,6 +138,35 @@ describe('flow row containment uses measured heights', () => {
     expect(row.style.containIntrinsicSize).toBe('')
   })
 
+  it('reuses measured history heights only for the same conversation', async () => {
+    let deliver!: ResizeObserverCallback
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: ResizeObserverCallback) { deliver = callback }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    })
+    const mount = (id: string) => {
+      const { column, row } = flow()
+      column.dataset.conversationSession = id
+      row.dataset.chatFlowKey = 'same-key'
+      withHeight(row, 144)
+      return { column, row }
+    }
+    try {
+      const first = mount('a')
+      dispose = installChatFlowStyleIsolation()
+      deliver([{ target: first.row, borderBoxSize: [{ blockSize: 144 }] }] as unknown as ResizeObserverEntry[], {} as ResizeObserver)
+      first.column.remove()
+      const other = mount('b')
+      const again = mount('a')
+      await settle()
+      expect(other.row.style.containIntrinsicSize).toBe('')
+      expect(again.row.style.containIntrinsicSize).toBe('auto 144px')
+      expect(again.row.getBoundingClientRect).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('keeps the intrinsic size in sync with later height changes', async () => {
     const callbacks: ResizeObserverCallback[] = []
     vi.stubGlobal('ResizeObserver', class {
@@ -95,6 +180,8 @@ describe('flow row containment uses measured heights', () => {
     row.setAttribute('data-chat-flow-key', 'growing-row')
     withHeight(row, 120)
     dispose = installChatFlowStyleIsolation()
+    expect(row.getBoundingClientRect).not.toHaveBeenCalled()
+    callbacks[0]?.([{ target: row, borderBoxSize: [{ blockSize: 120 }] }] as unknown as ResizeObserverEntry[], {} as ResizeObserver)
     expect(row.style.containIntrinsicSize).toBe('auto 120px')
     withHeight(row, 320)
     callbacks[0]?.([{ target: row } as unknown as ResizeObserverEntry], {} as ResizeObserver)

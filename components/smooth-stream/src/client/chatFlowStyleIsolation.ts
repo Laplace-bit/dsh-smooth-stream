@@ -1,3 +1,5 @@
+import { installHistoryPrelude } from './historyPrelude.ts'
+
 const HOST_PLUGIN = '@deepseek-ai/dsh-client-ui-chat'
 const SHEET_ID = `${HOST_PLUGIN}/ChatView.module.css`
 const FLOW_SLOT = '[data-slot="conversation.chat.flow"]'
@@ -28,8 +30,6 @@ const VISIBLE_SELECTOR = `[${FLOW_VISIBLE_ATTRIBUTE}]`.repeat(4)
  */
 const FLOW_CONTAINERS = `[data-chat-flow], ${FLOW_SLOT}`
 const ROW_KEY_ATTRIBUTES = ['data-chat-flow-key', 'data-chat-node-key', 'data-chat-anchor-key'] as const
-/** 行高按稳定 key 记忆；同一页面内切换会话后仍然可用。 */
-const knownRowHeights = new Map<string, number>()
 /** 已接管的行，保存覆盖前的内联值以便卸载时还原。 */
 const adoptedRows = new Map<HTMLElement, { contentVisibility: string, containIntrinsicSize: string }>()
 
@@ -55,29 +55,62 @@ function flowRows(): HTMLElement[] {
 
 function installFlowRowContainment(): () => void {
   if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return () => {}
-  let scheduled = false
+  const prelude = installHistoryPrelude()
+  const dirty = new Set<HTMLElement>()
+  const detached = new WeakMap<HTMLElement, { contentVisibility: string, containIntrinsicSize: string }>()
+  const waiting = new WeakSet<HTMLElement>()
+  // Reuse only measured sizes from this session at the same viewport width.
+  // No DOM, message text or estimates are retained between visits.
+  const heights = new Map<string, number>()
+  const cacheKey = (row: HTMLElement, key: string): string | undefined => {
+    const session = row.closest('[data-conversation-session]')?.getAttribute('data-conversation-session')
+    return session ? JSON.stringify([session, window.innerWidth, row.getAttribute('data-chat-turn'), key]) : undefined
+  }
+  const adopt = (row: HTMLElement, height: number) => {
+    adoptedRows.set(row, detached.get(row) ?? {
+      contentVisibility: row.style.contentVisibility,
+      containIntrinsicSize: row.style.containIntrinsicSize,
+    })
+    detached.delete(row)
+    row.style.containIntrinsicSize = `auto ${height}px`
+    row.style.contentVisibility = 'auto'
+  }
   let observer: MutationObserver | undefined
   const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver((entries) => {
     for (const entry of entries) {
       const row = entry.target
-      if (!(row instanceof HTMLElement) || !adoptedRows.has(row)) continue
-      const height = row.getBoundingClientRect().height
+      if (!(row instanceof HTMLElement) || !row.isConnected || (!waiting.has(row) && !adoptedRows.has(row))) continue
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? row.getBoundingClientRect().height
       if (height <= 0) continue
       const key = rowKeyOf(row)
       if (key === null) continue
       const rounded = Math.round(height)
-      if (knownRowHeights.get(key) === rounded) continue
-      knownRowHeights.set(key, rounded)
+      prelude.remember(row, rounded)
+      const id = cacheKey(row, key)
+      if (id !== undefined && rounded > 0) {
+        heights.set(id, rounded)
+        if (heights.size > 2048) heights.delete(heights.keys().next().value!)
+      }
+      if (waiting.delete(row)) {
+        adopt(row, rounded)
+        continue
+      }
+      if (row.style.containIntrinsicSize === `auto ${rounded}px`) continue
       row.style.containIntrinsicSize = `auto ${rounded}px`
     }
   })
 
   const forget = (row: HTMLElement): void => {
+    if (waiting.delete(row)) resize?.unobserve(row)
     const original = adoptedRows.get(row)
     if (original === undefined) return
     adoptedRows.delete(row)
     resize?.unobserve(row)
-    if (!row.isConnected) return
+    // 整段卸载时不逐行改写已离开文档的样式；若复用同一节点则沿用原值。
+    if (!row.isConnected) {
+      detached.set(row, original)
+      return
+    }
     if (row.style.contentVisibility === 'auto') row.style.contentVisibility = original.contentVisibility
     if (row.style.containIntrinsicSize !== '') row.style.containIntrinsicSize = original.containIntrinsicSize
   }
@@ -86,51 +119,76 @@ function installFlowRowContainment(): () => void {
    * 先测量后接管：读取与写入分成两趟，整批只付一次 layout。
    * 已经接管过的行跳过（高度由 ResizeObserver 维护）。
    */
-  const scan = (): void => {
-    scheduled = false
-    const pending: Array<{ row: HTMLElement, key: string, height: number }> = []
-    for (const [row] of adoptedRows) if (!row.isConnected) forget(row)
-    for (const row of flowRows()) {
-      if (adoptedRows.has(row)) continue
+  const scan = (rows: Iterable<HTMLElement>): void => {
+    const pending: Array<{ row: HTMLElement, height: number }> = []
+    for (const row of rows) {
+      if (!row.isConnected || !row.parentElement?.matches(FLOW_CONTAINERS)) {
+        forget(row)
+        continue
+      }
+      if (adoptedRows.has(row) || waiting.has(row)) continue
       const key = rowKeyOf(row)
       if (key === null) continue
-      pending.push({ row, key, height: Math.round(row.getBoundingClientRect().height) })
-    }
-    for (const { row, key, height } of pending) {
-      if (height <= 0) continue
-      if (!adoptedRows.has(row)) {
-        adoptedRows.set(row, {
-          contentVisibility: row.style.contentVisibility,
-          containIntrinsicSize: row.style.containIntrinsicSize,
-        })
+      // 大批历史行保留自然布局，复用浏览器首轮布局通知，避免同步强制布局。
+      if (resize) {
+        const id = cacheKey(row, key)
+        const height = id === undefined ? undefined : heights.get(id)
+        if (height === undefined) waiting.add(row)
+        else adopt(row, height)
+        resize.observe(row)
+        continue
       }
-      knownRowHeights.set(key, height)
-      row.style.containIntrinsicSize = `auto ${height}px`
-      row.style.contentVisibility = 'auto'
-      resize?.observe(row)
+      pending.push({ row, height: Math.round(row.getBoundingClientRect().height) })
+    }
+    for (const { row, height } of pending) {
+      if (height <= 0) continue
+      adopt(row, height)
     }
   }
 
-  const schedule = (): void => {
-    if (scheduled) return
-    scheduled = true
-    queueMicrotask(scan)
+  const collect = (container: Element): void => {
+    for (let child = container.firstElementChild; child; child = child.nextElementSibling) {
+      if (!(child instanceof HTMLElement)) continue
+      if (child.getAttribute('data-slot') === 'conversation.chat.flow') collect(child)
+      else dirty.add(child)
+    }
   }
 
   observer = new MutationObserver((records) => {
-    for (const record of records) {
-      if (record.addedNodes.length > 0 || record.removedNodes.length > 0) {
-        schedule()
-        return
+    // 只在安装时全量扫描。后续跟踪受影响的行及整体换入、换出的会话。
+    for (const { target, addedNodes, removedNodes } of records) {
+      if (!(target instanceof Element)) continue
+      const direct = target.matches(FLOW_CONTAINERS)
+      if (!direct) {
+        const row = target.closest<HTMLElement>('[data-chat-flow-key], [data-chat-node-key], [data-chat-anchor-key]')
+        if (row && !adoptedRows.has(row)) dirty.add(row)
       }
+      for (const nodes of [addedNodes, removedNodes]) {
+        for (const node of nodes) {
+          if (!(node instanceof HTMLElement)) continue
+          if (direct || adoptedRows.has(node)) dirty.add(node)
+          if (!node.childElementCount) continue
+          if (node.matches(FLOW_CONTAINERS)) {
+            collect(node)
+            continue
+          }
+          node.querySelectorAll(FLOW_CONTAINERS).forEach(collect)
+        }
+      }
+    }
+    if (dirty.size) {
+      scan(dirty)
+      dirty.clear()
     }
   })
   observer.observe(document.documentElement, { childList: true, subtree: true })
-  scan()
+  scan(flowRows())
   return () => {
     observer?.disconnect()
     observer = undefined
     resize?.disconnect()
+    heights.clear()
+    prelude.dispose()
     for (const row of [...adoptedRows.keys()]) forget(row)
   }
 }

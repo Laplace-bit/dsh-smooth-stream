@@ -1,40 +1,16 @@
-/**
- * 思考正文自身的贴底滚动。
- *
- * 限高的思考框内部可以滚动，内容每来一行它就会变高，滚动容器必须始终停在
- * 最新一行上。这个框只有几行高，任何可见的滞后都会让最新文字跑到折叠线
- * 以下；因此和会话跟随不同，这里没有可动画的距离：每次提交都在当帧把滚动
- * 位置落到新的最大值。
- *
- * 决策写成纯函数，方便在没有渲染组件的情况下测试时序。
- */
-
-/** 小于一个像素的余量视为已经贴底，不再写入。 */
+/** Animate the capped reasoning pane independently of the conversation scrollport. */
 export const THINK_TAIL_SETTLE_PX = 0.5
 
-/** 思考正文贴底一帧的决策结果。 */
 export interface ThinkTailFrame {
-  /** 需要写入的滚动位置；已经贴底时为 `null`。 */
   readonly write: number | null
-  /** 回传给下一帧的时间戳；本帧发生写入时为 `0`。 */
   readonly lastMs: number
-  /** 保留调用方的状态形状；贴底不再携带速度。 */
   readonly velocity: number
-  /** 本帧容器的 scrollHeight。 */
   readonly scrollHeight: number
-  /** 调用方是否需要在下一帧再次调度。 */
   readonly again: boolean
 }
 
-/**
- * 判断本帧是否需要把思考正文贴到底部。
- * @param _previous - 上一帧携带的状态；贴底是无状态的，忽略此参数。
- * @param view - 本帧容器的几何信息。
- * @param now - 本帧时间戳。
- * @returns 滚动写入值、回传给下一帧的状态、以及是否继续调度。
- */
 export function thinkTailFrame(
-  _previous: { readonly lastMs: number, readonly velocity: number, readonly scrollHeight: number },
+  previous: Pick<ThinkTailFrame, 'lastMs' | 'velocity' | 'scrollHeight'>,
   view: {
     readonly scrollTop: number
     readonly scrollHeight: number
@@ -43,11 +19,23 @@ export function thinkTailFrame(
   },
   now: number,
 ): ThinkTailFrame {
-  const max = Math.max(0, view.scrollHeight - view.clientHeight)
-  if (max - view.scrollTop <= THINK_TAIL_SETTLE_PX) {
-    return { write: null, lastMs: now, velocity: 0, scrollHeight: view.scrollHeight, again: false }
-  }
-  // 直接写 scrollHeight，浏览器会把它夹到真实的最大值：最后一行在当帧
-  // 就与思考框底部齐平，不保留任何落后一行的余量。
-  return { write: view.scrollHeight, lastMs: 0, velocity: 0, scrollHeight: view.scrollHeight, again: false }
+  const { scrollHeight, scrollTop, clientHeight } = view
+  const max = Math.max(0, scrollHeight - clientHeight)
+  const gap = max - scrollTop
+  const settled = { lastMs: now, velocity: 0, scrollHeight, again: false }
+  if (clientHeight <= 0 || gap <= THINK_TAIL_SETTLE_PX) return { ...settled, write: null }
+  if (view.reduced) return { ...settled, write: max }
+
+  // Carry velocity through successive wraps, but start fresh after idle or collapse.
+  const elapsed = now - previous.lastMs
+  const continuing = previous.lastMs > 0 && elapsed > 0 && elapsed < 80 && scrollHeight >= previous.scrollHeight
+  const dt = continuing ? Math.min(32, elapsed) : 1000 / 60
+  const speed = continuing ? previous.velocity : 0
+  const rate = 0.038
+  const slope = rate * gap - speed
+  const decay = Math.exp(-rate * dt)
+  // Integer scroll offsets must still advance when the residual becomes small.
+  const step = Math.max(1, gap - (gap + slope * dt) * decay)
+  if (gap - step <= THINK_TAIL_SETTLE_PX) return { ...settled, write: max }
+  return { write: scrollTop + step, lastMs: now, velocity: (speed + rate * slope * dt) * decay, scrollHeight, again: true }
 }

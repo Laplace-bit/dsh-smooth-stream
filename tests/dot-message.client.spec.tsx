@@ -27,7 +27,8 @@ describe('single sent-bubble flight', () => {
     })
     expect(visibleFrame(call.element, call.frames[0]!)).toMatchObject({ width: 680, height: 40 })
     expect(visibleFrame(call.element, call.frames.at(-1)!)).toMatchObject({ width: 60, height: 36 })
-    expect(call.frames.every(frame => frame.opacity === undefined && frame.clipPath === undefined)).toBe(true)
+    expect(call.frames.every(frame => frame.opacity === undefined && frame.clipPath !== undefined
+      && frame.width === undefined && frame.height === undefined && frame.borderRadius === undefined)).toBe(true)
     const middle = visibleFrame(call.element, call.frames[Math.floor(call.frames.length / 2)]!)
     expect(middle.width).toBeGreaterThan(60)
     expect(middle.width).toBeLessThan(680)
@@ -35,12 +36,14 @@ describe('single sent-bubble flight', () => {
     expect(bubble!.style.visibility).toBe('hidden')
     for (const frame of call.frames) {
       const { width, height, radius } = visibleFrame(call.element, frame)
+      const left = Number.parseFloat(String(frame.transform).slice('translate3d('.length))
+      expect(left + width).toBeCloseTo(770, 1)
       expect(radius).toBeLessThanOrEqual(width / 2 + 0.01)
       expect(radius).toBeLessThanOrEqual(height / 2 + 0.01)
     }
   })
 
-  it('wraps long text at the current width without scaling or JS measurements', async () => {
+  it('wraps long text once at the landing width without scaling or JS measurements', async () => {
     const range = vi.spyOn(document, 'createRange')
     scene = createSendScene()
     const text = '长消息'.repeat(100)
@@ -49,8 +52,10 @@ describe('single sent-bubble flight', () => {
     const label = document.querySelector<HTMLElement>('[data-smooth-funnel-text]')!
     expect(label.textContent).toBe(text)
     expect(label.style.width).toBe('100%')
-    expect(label.parentElement?.style.width).toBe('100%')
-    expect(scene.calls[0]!.frames.at(-1)?.width).toBe('200px')
+    expect(label.parentElement?.style.width).toBe('200px')
+    const flight = scene.calls[0]!
+    expect(flight.frames.every(frame => frame.width == null && frame.height == null)).toBe(true)
+    expect(visibleFrame(flight.element, flight.frames.at(-1)!)).toMatchObject({ width: 200, height: 200 })
     expect(label.style.transform).toBe('')
     expect(label.style.opacity).toBe('')
     expect(range).not.toHaveBeenCalled()
@@ -83,13 +88,19 @@ describe('single sent-bubble flight', () => {
     content.setAttribute('data-content-phase', 'active')
     await flushMutations()
     const composer = scene.calls.find(call => call.element === scene!.card)!
-    expect(composer.frames[0]).toMatchObject({ translate: '0px -350px' })
-    expect(composer.frames.at(-1)).toMatchObject({ translate: '0px 0px' })
-    expect(composer.options).toMatchObject({ duration: 520, composite: 'add' })
+    expect(composer.frames[0]).toMatchObject({ transform: 'translate3d(0px, -350px, 0)' })
+    expect(composer.frames.at(-1)).toMatchObject({ transform: 'translate3d(0px, 0px, 0)' })
+    expect(composer.options).toMatchObject({ duration: 520, composite: 'replace' })
+    expect(scene.card.style.willChange).toBe('opacity, transform')
     expect(document.querySelectorAll('[data-composer-input]')).toHaveLength(1)
     expect(document.activeElement).toBe(scene.input)
-    await scene.add('user')
+    await scene.add('echo')
     expect(scene.calls.filter(call => call.element.hasAttribute('data-smooth-funnel-visual'))).toHaveLength(1)
+    expect(composer.frames).toHaveLength(2)
+    expect(composer.options.easing).toBe('cubic-bezier(0.35, 0.2, 0.5, 1)')
+    const flight = scene.calls.find(call => call.element.hasAttribute('data-smooth-funnel-visual'))!
+    expect(flight.animation.play).toHaveBeenCalledOnce()
+    expect(flight.frames.every(frame => frame.clipPath && frame.width == null && frame.height == null)).toBe(true)
     scene.input.value = 'next draft'
     scene.finish(scene.calls.indexOf(composer))
     expect(scene.input.value).toBe('next draft')
@@ -159,7 +170,30 @@ describe('single sent-bubble flight', () => {
     expect(scene.card.style.willChange).toBe('')
   })
 
-  it('holds the input-sized visual until the authoritative box is stable, then flies once', async () => {
+  it('launches a stable local echo on the first frame without waiting for acknowledgement', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback))
+    scene = createSendScene()
+    scene.scroll.append(scene.card)
+    const other = document.createElement('div')
+    other.dataset.conversationScroll = ''
+    document.body.append(other)
+    const read = vi.spyOn(other, 'getBoundingClientRect')
+    scene.send()
+    expect(read).not.toHaveBeenCalled()
+    const echo = await scene.add('echo')
+    const call = scene.calls[0]!
+    frames.shift()!(performance.now())
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    echo.row.remove()
+    const durable = await scene.add('user')
+    expect(durable.bubble!.style.visibility).toBe('hidden')
+    expect(call.setKeyframes).toHaveBeenCalledOnce()
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    expect(scene.calls).toHaveLength(1)
+  })
+
+  it('uses the authoritative box when it replaces the echo before the first frame', async () => {
     const frames: FrameRequestCallback[] = []
     vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => { frames.push(callback); return frames.length }))
     scene = createSendScene()
@@ -169,8 +203,6 @@ describe('single sent-bubble flight', () => {
     expect(document.querySelector('[data-smooth-funnel-visual]')).toBe(call.element)
     expect(call.animation.pause).toHaveBeenCalledOnce()
     expect(echo.bubble!.style.visibility).toBe('hidden')
-    frames.shift()!(performance.now())
-    frames.shift()!(performance.now())
     expect(call.animation.play).not.toHaveBeenCalled()
     expect(call.setKeyframes).not.toHaveBeenCalled()
     echo.row.remove()
@@ -191,6 +223,7 @@ describe('single sent-bubble flight', () => {
 
   it('chooses the final flow and geometry before starting the same visual', async () => {
     scene = createSendScene()
+    scene.flow.setAttribute('data-input-fold', '')
     scene.send()
     const provisional = document.createElement('div')
     provisional.setAttribute('data-chat-flow', '')
@@ -203,6 +236,7 @@ describe('single sent-bubble flight', () => {
     const durableFlow = document.createElement('div')
     durableFlow.setAttribute('data-chat-flow', '')
     scene.flow.append(durableFlow)
+    scene.flow.removeAttribute('data-input-fold')
     const durable = await scene.add('user', '你好', 260, 80, false, durableFlow)
     expect(call.cancel).not.toHaveBeenCalled()
     expect(call.animation.currentTime).toBe(0)
@@ -223,6 +257,8 @@ describe('single sent-bubble flight', () => {
     const echo = await scene.add('echo')
     const call = scene.calls[0]!
     expect(call.frames).toHaveLength(1)
+    expect(call.frames[0]!.clipPath).toBeDefined()
+    expect(call.element.parentElement?.style.width).toBe('770px')
     const initial = call.frames[0]
     await vi.advanceTimersByTimeAsync(500)
     expect(call.frames).toHaveLength(65)
@@ -284,14 +320,50 @@ describe('single sent-bubble flight', () => {
     expect(scene.calls[0]!.animation.play).toHaveBeenCalledOnce()
   })
 
-  it('finishes the original curve without a final measurement or extra settling animation', async () => {
+  it('tracks an upward scroll during flight without restarting or resizing the bubble', async () => {
+    const frames: FrameRequestCallback[] = []
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback))
+    scene = createSendScene()
+    const incoming = await scene.depart()
+    frames.shift()!(100)
+    const call = scene.calls[0]!
+    const layer = call.element.parentElement!
+    incoming.bubble!.getBoundingClientRect = () => box(60, 710, 90, 36)
+    call.animation.currentTime = 260
+    scene.scroll.dispatchEvent(new Event('scroll'))
+    frames.shift()!(360)
+    expect(layer.style.transform).toContain('translate3d(0, -')
+    expect(layer.style.transform).not.toContain('-30px')
+    call.animation.currentTime = 510
+    frames.shift()!(610)
+    expect(layer.style.transform).toBe('translate3d(0, -30px, 0)')
+    expect(call.setKeyframes).toHaveBeenCalledOnce()
+    expect(call.animation.play).toHaveBeenCalledOnce()
+    scene.finish()
+    expect(incoming.bubble!.style.visibility).toBe('')
+    expect(scene.calls).toHaveLength(1)
+  })
+
+  it('bridges a late shift before revealing the native bubble', async () => {
+    scene = createSendScene()
+    const incoming = await scene.depart()
+    incoming.bubble!.getBoundingClientRect = () => box(60, 710, 108, 36)
+    scene.finish()
+    expect(incoming.bubble!.style.visibility).toBe('hidden')
+    expect(scene.calls[1]!.frames.at(-1)?.transform).toBe('translate3d(0, -12px, 0)')
+    scene.finish(1)
+    expect(incoming.bubble!.style.visibility).toBe('')
+    expect(document.querySelector('[data-smooth-send-layer]')).toBeNull()
+  })
+
+  it('checks the final box once and skips correction when the landing is stable', async () => {
     scene = createSendScene()
     const incoming = await scene.depart()
     const call = scene.calls[0]!
     const measured = vi.spyOn(incoming.bubble!, 'getBoundingClientRect')
     const finalFrames = call.frames
     scene.finish()
-    expect(measured).not.toHaveBeenCalled()
+    expect(measured).toHaveBeenCalledOnce()
     expect(call.options.duration).toBe(520)
     expect(call.animation.play).toHaveBeenCalledOnce()
     expect(call.setKeyframes).toHaveBeenCalledOnce()

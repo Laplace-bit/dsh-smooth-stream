@@ -61,7 +61,7 @@ interface FunnelMotion {
   readonly animation: Animation
   stop(): void
   adopt(bubble: HTMLElement): void
-  prepareLanding(): void
+  prepareLanding(recheck?: boolean): void
 }
 
 function reducedMotion(preference: 'auto' | 'force-smooth' | 'force-reduced'): boolean {
@@ -223,13 +223,16 @@ function inViewport(rect: DOMRectReadOnly): FlightBox {
   }
 }
 
-function flightFrame(sample: FlightSample, radius: number, offset: number): Keyframe {
+function flightFrame(
+  sample: FlightSample, radius: number, offset: number, bounds: Pick<FlightBox, 'width' | 'height'>,
+): Keyframe {
+  const right = rounded(bounds.width - sample.width)
+  const bottom = rounded(bounds.height - sample.height)
+  const corner = rounded(Math.min(radius, sample.width / 2, sample.height / 2))
   return {
     offset,
     transform: 'translate3d(' + roundedOffset(sample.x) + 'px, ' + roundedOffset(sample.y) + 'px, 0)',
-    width: `${sample.width}px`,
-    height: `${sample.height}px`,
-    borderRadius: `${rounded(Math.min(radius, sample.width / 2, sample.height / 2))}px`,
+    clipPath: `inset(0px ${right}px ${bottom}px 0px round ${corner}px)`,
   }
 }
 
@@ -237,12 +240,13 @@ function flightFrames(
   sampleAt: (time: number) => FlightSample,
   startRadius: number,
   endRadius: number,
+  bounds: Pick<FlightBox, 'width' | 'height'>,
 ): Keyframe[] {
   const frames: Keyframe[] = []
   for (let index = 0; index <= FRAME_SAMPLES; index++) {
     const time = index / FRAME_SAMPLES
     const sample = sampleAt(time)
-    frames.push(flightFrame(sample, startRadius + (endRadius - startRadius) * sample.progress, time))
+    frames.push(flightFrame(sample, startRadius + (endRadius - startRadius) * sample.progress, time, bounds))
   }
   return frames
 }
@@ -257,6 +261,7 @@ function startMotion(
   onDone: (motion: FunnelMotion, finished: boolean) => void,
   transcripts: ReturnType<typeof createSendTranscript>,
   submittedOrigin?: DOMRect,
+  fromGesture = false,
 ): FunnelMotion | undefined {
   if (typeof bubble.animate !== 'function') return undefined
   const flow = row.closest<HTMLElement>('[data-chat-flow]')
@@ -271,7 +276,8 @@ function startMotion(
   const inputBox = submittedOrigin === undefined ? input?.getBoundingClientRect() : undefined
   const origin = submittedOrigin ?? (inputBox !== undefined && inputBox.width > 0 && inputBox.height > 0
     ? inputBox : card?.getBoundingClientRect())
-  const targetRect = transcript?.landing(bubble.getBoundingClientRect()) ?? bubble.getBoundingClientRect()
+  const measuredRect = bubble.getBoundingClientRect()
+  const targetRect = transcript?.landing(measuredRect) ?? measuredRect
   if (flow === null || flow === undefined || scroll === null || scroll === undefined
     || origin === undefined || origin.width <= 0 || origin.height <= 0
     || targetRect.width <= 0 || targetRect.height <= 0) {
@@ -286,8 +292,10 @@ function startMotion(
   let started = false
   let initialFrame = 0
   const duration = SEND_FLIGHT_MS
-  let settledBox: FlightBox | undefined
-  let settledScroll: { left: number; top: number; height: number } | undefined
+  const readScroll = () => ({ left: scroll.scrollLeft, top: scroll.scrollTop, height: scroll.scrollHeight })
+  // Compare the first frame with the actual, unprojected box read at setup.
+  let settledBox = fromGesture ? inViewport(measuredRect) : undefined
+  let settledScroll = fromGesture ? readScroll() : undefined
   let settleTimer: ReturnType<typeof setTimeout> | undefined
   let active = true
   const layer = document.createElement('div')
@@ -296,7 +304,7 @@ function startMotion(
   layer.setAttribute('aria-hidden', 'true')
   layer.setAttribute('inert', '')
   Object.assign(layer.style, {
-    position: 'fixed', inset: '0',
+    position: 'fixed', left: '0', top: '0', bottom: '0', width: `${origin.right}px`,
     overflow: 'hidden', contain: 'strict',
     pointerEvents: 'none', zIndex: '9',
   })
@@ -308,11 +316,12 @@ function startMotion(
   ghost.append(label)
   layer.append(ghost)
   // 暂停阶段始终停在零时刻。只在真正起飞时生成 65 个完整关键帧。
-  const first = flightFrame(initial, startRadius, 0)
+  const first = flightFrame(initial, startRadius, 0, origin)
   // 在浏览器启动时间线之前，先给视觉元素赋予初始形状。
   Object.assign(ghost.style, {
     transform: first.transform,
-    borderRadius: first.borderRadius,
+    clipPath: first.clipPath,
+    willChange: 'transform, clip-path',
   })
   let animation: Animation
   try {
@@ -323,6 +332,47 @@ function startMotion(
     transcript?.stop()
     layer.remove()
     return undefined
+  }
+
+  // The transcript can keep scrolling after the local echo takes off.
+  // Correct only the overlay's vertical position, leaving the arc, clipping
+  // and the history animation on their original clocks.
+  let landingTop = 0
+  let appliedY = 0
+  let targetY = 0
+  let correctionFrame = 0
+  let checkTimer: ReturnType<typeof setTimeout> | undefined
+  let lastStep = 0
+  let finishing = false
+  let finalCorrection: Animation | undefined
+  const readOffset = (): number => {
+    if (!currentBubble.isConnected) return appliedY
+    const box = currentBubble.getBoundingClientRect()
+    if (box.width <= 0 || box.height <= 0) return appliedY
+    return (transcript?.landing(box) ?? box).top - landingTop
+  }
+  const step = (now: number): void => {
+    correctionFrame = 0
+    if (!active || finishing) return
+    const remaining = duration - Number(animation.currentTime ?? 0)
+    const dt = lastStep ? Math.min(32, now - lastStep) : 16
+    lastStep = now
+    const share = Math.max(1 - Math.exp(-dt / 42), dt / Math.max(1, remaining))
+    const gap = targetY - appliedY
+    if (Math.abs(gap) <= 0.5 || share >= 1) {
+      appliedY = targetY
+      lastStep = 0
+    } else {
+      appliedY += gap * share
+      correctionFrame = requestAnimationFrame(step)
+    }
+    layer.style.transform = `translate3d(0, ${appliedY}px, 0)`
+  }
+  const checkLanding = (now: number): void => {
+    initialFrame = 0
+    if (!active || finishing) return
+    targetY = readOffset()
+    if (!correctionFrame && Math.abs(targetY - appliedY) > 0.5) step(now)
   }
 
   const hidden = new Map<HTMLElement, { value: string; priority: string }>()
@@ -350,6 +400,9 @@ function startMotion(
       if (!active) return
       active = false
       cancelAnimationFrame(initialFrame)
+      cancelAnimationFrame(correctionFrame)
+      clearTimeout(checkTimer)
+      finalCorrection?.cancel()
       clearTimeout(settleTimer)
       initialFrame = 0
       const finished = started && Number(animation.currentTime ?? 0) >= duration
@@ -368,13 +421,16 @@ function startMotion(
     adopt(next) {
       if (!active) { transcript?.adopt(sendMessageSurface(next).surface); return }
       hideMessage(next)
-      if (currentBubble !== next) settledBox = undefined
+      const replaced = currentBubble !== next
+      if (replaced) settledBox = undefined
       currentBubble = next
       currentFlow = next.closest<HTMLElement>('[data-chat-flow]') ?? currentFlow
-      motion.prepareLanding()
+      motion.prepareLanding(replaced)
     },
-    prepareLanding() {
-      if (active && !started && initialFrame === 0) initialFrame = requestAnimationFrame(startFlight)
+    prepareLanding(recheck = false) {
+      if (!active || finishing || initialFrame) return
+      if (!started) initialFrame = requestAnimationFrame(startFlight)
+      else if (recheck) initialFrame = requestAnimationFrame(checkLanding)
     },
   }
   const sameBox = (a: FlightBox | undefined, b: FlightBox): boolean => a !== undefined
@@ -386,15 +442,17 @@ function startMotion(
     if (!active || started) return
     if (!scroll.isConnected || !root.isConnected) { motion.stop(); return }
     if (!currentBubble.isConnected) { if (deadline) motion.stop(); return }
-    transcript?.refresh()
     const rect = currentBubble.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) {
       if (deadline) motion.stop()
-      else motion.prepareLanding()
+      else {
+        transcript?.refresh()
+        motion.prepareLanding()
+      }
       return
     }
     const destination = inViewport(rect)
-    const scrollBox = { left: scroll.scrollLeft, top: scroll.scrollTop, height: scroll.scrollHeight }
+    const scrollBox = readScroll()
     const stable = sameBox(settledBox, destination) && settledScroll !== undefined
       && Math.abs(settledScroll.left - scrollBox.left) <= 0.1
       && Math.abs(settledScroll.top - scrollBox.top) <= 0.1 && settledScroll.height === scrollBox.height
@@ -404,21 +462,41 @@ function startMotion(
     // 要等它们最终 commit，并等两次投影盒一致。
     const foldingSelector = '[data-input-fold], [data-chat-motion="collapse"], [data-chat-motion="reveal"]'
     const folding = root.matches(foldingSelector) || root.querySelector(foldingSelector) !== null
-    if (!deadline && (!stable || folding)) { motion.prepareLanding(); return }
-    // 优先使用正式消息；等不到确认时从当前有效的回显位置计算飞行，
-    // 后续正式消息只接替落点，不再启动第二次动画。
-    if (!deadline && currentBubble.closest('[data-submission-echo]') !== null) return
-    // 提交真正稳定后的 viewport 位置，而不是猜测的未来落点。
-    // transcript 会在时钟启动前释放仅用于准备的预测，
-    // 因此这条曲线之后原生显现无需再做位置修正。
+    if (!deadline && (!stable || folding)) {
+      transcript?.refresh()
+      motion.prepareLanding()
+      return
+    }
+    // A stable local echo from this gesture can fly before acknowledgement.
+    // Unsolicited echoes still need confirmation or the existing timeout.
+    if (!fromGesture && !deadline && currentBubble.closest('[data-submission-echo]') !== null) {
+      transcript?.refresh()
+      return
+    }
     transcript?.refresh(true)
     const flight = createSendFlight(inViewport(origin), destination, origin.width)
     const radius = topLeftRadius(currentBubble, rect.width, rect.height)
     layoutText(label, getComputedStyle(currentBubble))
     const effect = animation.effect as KeyframeEffect | null
     if (typeof effect?.setKeyframes !== 'function') { motion.stop(); return }
-    effect.setKeyframes(flightFrames(flight, startRadius, radius))
+    // Keep text layout fixed while the transcript moves behind the flight.
+    const bounds = {
+      width: Math.max(origin.width, rect.width),
+      height: Math.max(origin.height, rect.height),
+    }
+    const frames = flightFrames(flight, startRadius, radius, bounds)
+    // The right edge interpolates between the two endpoints. Keep even an
+    // unclipped backing surface inside that envelope during compositor handoff.
+    layer.style.width = `${Math.max(origin.right, destination.right)}px`
+    ghost.style.width = `${bounds.width}px`
+    ghost.style.height = `${bounds.height}px`
+    ghost.style.clipPath = String(frames[0]!.clipPath)
+    label.style.width = `${rect.width}px`
+    effect.setKeyframes(frames)
+    landingTop = destination.top
     started = true
+    // Catch layout-only changes (for example, late clocks) before handoff.
+    checkTimer = setTimeout(() => motion.prepareLanding(true), duration - 160)
     clearTimeout(settleTimer)
     animation.currentTime = 0
     // 由浏览器在准备完毕时启动同批动画。回填本帧时间会把布局耗时算进飞行。
@@ -435,9 +513,22 @@ function startMotion(
   }, MAX_DEPARTURE_WAIT_MS)
   motion.prepareLanding()
   animation.addEventListener('finish', () => {
-    if (!active || !started || Number(animation.currentTime ?? 0) < duration - 0.5) return
-    // 完整曲线及其截止时间在起飞时即已固定。结束时没有
-    // 几何读取、目标修正或收尾段。
+    if (!active || finishing || !started || Number(animation.currentTime ?? 0) < duration - 0.5) return
+    finishing = true
+    const finalY = readOffset()
+    if (Math.abs(finalY - appliedY) > 0.5 && !document.hidden) {
+      // A final Host commit can land between the last frame and finish.
+      // Bridge that residual without revealing the native row a frame early.
+      try {
+        finalCorrection = layer.animate([
+          { transform: `translate3d(0, ${appliedY}px, 0)` },
+          { transform: `translate3d(0, ${finalY}px, 0)` },
+        ], { duration: 80, easing: 'ease-out', fill: 'both' })
+        finalCorrection.addEventListener('finish', motion.stop, { once: true })
+        finalCorrection.addEventListener('cancel', motion.stop, { once: true })
+        return
+      } catch { /* Restore the native message if the animation cannot start. */ }
+    }
     motion.stop()
   })
   animation.addEventListener('cancel', () => motion.stop(), { once: true })
@@ -485,7 +576,8 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
   const unsubscribe = options.subscribe?.(sync)
   const begin = (bubble: HTMLElement, row: HTMLElement, recent: boolean): FunnelMotion | undefined => {
     if (!allowed() || (recent && submittedMedia) || hasMedia(row) || isFoldedPreview(bubble)) return undefined
-    const motion = startMotion(bubble, row, done, transcripts, recent ? submittedOrigin : undefined)
+    const motion = startMotion(bubble, row, done, transcripts,
+      recent ? submittedOrigin : undefined, recent)
     if (motion !== undefined) {
       motions.add(motion)
       rowMotions.set(row, motion)
@@ -533,7 +625,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     if (allowed() && !submittedMedia) {
       // 欢迎页没有历史消息，不采集即将卸载的欢迎内容或其他会话的行。
       const firstSend = composerEntrance.capture(card)
-      transcripts.capture(firstSend)
+      transcripts.capture(firstSend, card?.closest<HTMLElement>('[data-conversation-scroll]'))
     }
     const input = card?.querySelector<HTMLElement>('[data-composer-input]')
       ?? target.closest<HTMLElement>('[data-composer-input]')
@@ -552,7 +644,7 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
     transcripts.scroll(event)
     for (const motion of motions) {
       if (event.target === document || (event.target instanceof Element && event.target.contains(motion.flow))) {
-        motion.prepareLanding()
+        motion.prepareLanding(true)
       }
     }
   }
@@ -589,8 +681,17 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
         continue
       }
       const flow = row.closest<HTMLElement>('[data-chat-flow]')
+      if (flow === null) continue
+      const pending = row.hasAttribute('data-submission-echo') || row.hasAttribute('data-pending-steering')
+      const recent = submittedAt !== undefined && Date.now() - submittedAt < 1000
+      // History mounts cannot start a flight. Skip their bubble, text and
+      // attachment subtrees unless a pending send could be handing off.
+      if (!recent && !pending && !previousMotion && !echoes.has(flow) && !recentMessages.has(flow)) {
+        seenRows.add(row)
+        continue
+      }
       const bubble = paintedBubble(row)
-      if (flow === null || bubble === undefined || flow.closest('[data-conversation-scroll]') === null) continue
+      if (bubble === undefined || flow.closest('[data-conversation-scroll]') === null) continue
       if (seenRows.has(row)) {
         const motion = rowMotions.get(row)
         if (motion !== undefined) {
@@ -601,8 +702,6 @@ export function installSmoothMessageSend(options: SmoothMessageSendOptions = {})
       }
       seenRows.add(row)
       const text = bubble.textContent ?? ''
-      const recent = submittedAt !== undefined && Date.now() - submittedAt < 1000
-      const pending = row.hasAttribute('data-submission-echo') || row.hasAttribute('data-pending-steering')
       if (pending) {
         if (recent && gestureHandled && text === gestureText) {
           adopt(gestureMotion, bubble)

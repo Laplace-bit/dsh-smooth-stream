@@ -13,12 +13,15 @@ export async function flushMutations(): Promise<void> {
   await Promise.resolve()
 }
 
-/** Read the actual animated border box rather than a clipping mask. */
-export function visibleFrame(_element: Element, frame: Keyframe) {
+/** Recover the visible outline from the fixed layer and its animated inset. */
+export function visibleFrame(element: Element, frame: Keyframe) {
+  const style = (element as HTMLElement).style
+  const inset = /^inset\(0px ([\d.]+)px ([\d.]+)px 0px round ([\d.]+)px\)$/.exec(String(frame.clipPath))
+  if (!inset) throw new Error('Expected a rounded inset for the flight')
   return {
-    width: Number.parseFloat(String(frame.width)),
-    height: Number.parseFloat(String(frame.height)),
-    radius: Number.parseFloat(String(frame.borderRadius)),
+    width: Number.parseFloat(style.width) - Number(inset[1]),
+    height: Number.parseFloat(style.height) - Number(inset[2]),
+    radius: Number(inset[3]),
   }
 }
 
@@ -70,7 +73,11 @@ export function createSendScene(options: SmoothMessageSendOptions = {}) {
         ? scroll.scrollTop / Number.parseFloat(String((call.options as KeyframeAnimationOptions & { rangeEnd?: string }).rangeEnd))
         : Number(animation.currentTime ?? 0) / Number(call.options.duration)
       const at = Math.max(0, Math.min(1, progress || 0))
-      const values = call.frames.filter(frame => frame.translate !== undefined)
+      const values = call.frames.flatMap(frame => {
+        if (frame.translate !== undefined) return [frame]
+        const move = /^translate3d\(([^,]+), ([^,]+), 0\)$/.exec(String(frame.transform))
+        return move ? [{ ...frame, translate: `${move[1]} ${move[2]}` }] : []
+      })
       if (values.length === 0) return rect
       const index = values.findIndex(frame => Number(frame.offset ?? 1) >= at)
       const end = values[index < 0 ? values.length - 1 : index]!

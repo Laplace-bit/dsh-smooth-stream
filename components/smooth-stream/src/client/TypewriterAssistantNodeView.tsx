@@ -824,9 +824,11 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
   t: AssistantProps['t']
 }) {
   const reduced = motionReduced
-  const [expanded, setExpanded] = useState(running && thinkFold.running === 'expanded')
-  const [autoClosed, setAutoClosed] = useState(false)
+  const target = foldStateFor(thinkFold, running)
+  const [expanded, setExpanded] = useState(target === 'expanded')
+  const [autoClosed, setAutoClosed] = useState(target === 'collapsed')
   const summaryRef = useRef<HTMLSpanElement>(null)
+  const summaryWasRunning = useRef(false)
   const fadeRootRef = useRef<HTMLDivElement>(null)
   // 自定义的思考自动滚动与对数淡出驱动的是同一个节点，因此复用那个 ref
   // 对象，而不是再装一个（callback ref 会在每次渲染时重新挂载）。
@@ -970,7 +972,6 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
 
   // 只有阶段及其答案驱动折叠。若依赖整个策略，则在仅 `height` 变化时也会
   // 重新断言答案，把读者刚刚打开的块折叠回去。
-  const target = foldStateFor(thinkFold, running)
   useLayoutEffect(() => {
     // 阶段翻转时由策略而非流决定折叠：running 与 settled 各自携带自己的
     // 答案，因此块可以在流开始时展开，并在翻转后保持。其间的手动切换不会
@@ -1054,8 +1055,11 @@ const AnimatedReasoning = memo(function AnimatedReasoning({
 
   useEffect(() => {
     const element = summaryRef.current
-    if (element === null) return
+    // A newly mounted history summary already starts at zero. Writing
+    // scrollLeft even once forces layout of its otherwise skipped subtree.
+    if (element === null || (!running && !summaryWasRunning.current)) return
     element.scrollLeft = running ? element.scrollWidth - element.clientWidth : 0
+    summaryWasRunning.current = running
   }, [running, summary])
 
   // kernel 只在展开的折叠块内部渲染其 body Seat，因此该贡献也恰好挂载在
@@ -1290,11 +1294,15 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   const rootRevealedCharsRef = useRef(0)
   const rootRevealScaleRef = useRef(1)
   const previousStreamingRef = useRef(streaming)
+  // Keep the live renderer through completion so the last reveal can drain.
+  const hasStreamed = useRef(streaming)
+  const historyOnly = !streaming && !hasStreamed.current
   const [textRevealActive, setTextRevealActive] = useState(false)
   const completionCandidate = !streaming
     && previousStreamingRef.current
     && blocks.some(block => block.kind === 'text' && block.text.trim() !== '')
   useLayoutEffect(() => {
+    if (streaming) hasStreamed.current = true
     previousStreamingRef.current = streaming
   }, [streaming])
   const updateTextRevealActivity = useCallback((active: boolean): void => {
@@ -1353,11 +1361,11 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   // 的复杂度是 O(回复长度)——而它之前在每个 assistant 节点上、每次揭示
   // commit 时都会构建，在长对话中意味着每帧重建整个 transcript 的文本。
   const announcementText = useMemo(
-    () => blocks
+    () => historyOnly ? '' : blocks
       .filter(block => block.kind === 'text')
       .map(block => block.text)
       .join('\n'),
-    [blocks],
+    [blocks, historyOnly],
   )
   // 0.2.x 的 reasoning 行看到的 blocks 数组已过滤为仅含推理，因此当同一
   // step 中稍后有 tool-call 或 text 块运行时 `index === last` 仍为真——折叠块
@@ -1381,6 +1389,14 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
     switch (block.kind) {
       case 'text':
         if (!streaming && block.text.trim() === '') break
+        if (historyOnly) {
+          rendered.push(
+            <div key={index} className={css.follow} data-follow-text="">
+              <MarkdownText text={block.text} streaming={false} labels={markdownLabels} fileMentions={mentions} />
+            </div>,
+          )
+          break
+        }
         rendered.push(
           <AnimatedMarkdownText
             key={index}
@@ -1451,8 +1467,8 @@ export const TypewriterAssistantNodeView = memo(function TypewriterAssistantNode
   }
 
   return (
-    <div ref={guardRef} className={css.root} data-streaming={streaming || undefined}>
-      <StreamAnnouncement text={announcementText} active={streaming && !reduced} />
+    <div ref={streaming ? guardRef : undefined} className={css.root} data-streaming={streaming || undefined}>
+      {!historyOnly && <StreamAnnouncement text={announcementText} active={streaming && !reduced} />}
       <FollowHost
         // 状态可能在最终文本分支排空之前就关闭。跨过该边界保留同一个所有
         // 者；candidate 会桥接子组件报告其实时揭示状态之前的那一次

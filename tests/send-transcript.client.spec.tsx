@@ -13,6 +13,30 @@ afterEach(() => {
 })
 
 describe('send transcript displacement', () => {
+  it('stops measuring history above the visible tail and shares the displacement frames', async () => {
+    scene = createSendScene()
+    const read = vi.fn(() => box(700, 70, -400, 80))
+    const rows = Array.from({ length: 500 }, (_, index) => {
+      const row = document.createElement('div')
+      row.dataset.chatAnchorKey = String(index)
+      row.getBoundingClientRect = read
+      scene!.flow.append(row)
+      return row
+    })
+    let top = 200
+    rows[498]!.getBoundingClientRect = () => box(700, 70, top, 80)
+    rows[499]!.getBoundingClientRect = () => box(700, 70, top + 100, 80)
+    scene.send('next')
+    expect(read).toHaveBeenCalledOnce()
+    top -= 120
+    await scene.add('user', 'next')
+    const motions = scene.calls.filter(call => call.element === rows[498] || call.element === rows[499])
+    expect(motions).toHaveLength(2)
+    expect(motions[0]!.frames).toBe(motions[1]!.frames)
+    expect(motions[0]!.frames).toHaveLength(2)
+    expect(motions[0]!.frames[0]!.transform).toBe('translate3d(0px, 120px, 0)')
+  })
+
   it('finds painted old messages through contents slots when the new send creates a different inner flow', async () => {
     scene = createSendScene()
     const old = await scene.add('user', 'existing conversation')
@@ -33,7 +57,7 @@ describe('send transcript displacement', () => {
     slot.append(newFlow)
     await scene.add('user', 'next', 60, 36, false, newFlow)
     const transcript = scene.calls.find(call => call.element === old.row)
-    expect(transcript?.frames[0]).toMatchObject({ translate: '0px 120px' })
+    expect(transcript?.frames[0]).toMatchObject({ transform: 'translate3d(0px, 120px, 0)' })
     expect(scene.calls.filter(call => call.element.hasAttribute('data-smooth-funnel-visual'))).toHaveLength(1)
     expect(scene.calls.some(call => call.element === slot || call.element === newFlow)).toBe(false)
   })
@@ -209,26 +233,18 @@ describe('native bubble landing handoff', () => {
     expect(correction.cancel).toHaveBeenCalledOnce()
   })
 
-  it('smooths only the native scroll beyond the timeline landing during the flight', async () => {
+  it('does not replay native upward scrolling as a downward offset during flight', async () => {
     const { old, flight } = await prepare()
     const row = scene!.calls.find(call => call.element === old.row && call.options.duration !== 'auto')!
-    const before = Number(String(row.frames.find(frame => frame.offset === 0.5)!.translate).split(' ')[1]!.replace('px', ''))
-    scene!.calls[flight]!.animation.currentTime = 260
+    const original = row.frames
     vi.mocked(row.setKeyframes).mockClear()
-    scene!.scroll.scrollTop = 100
-    scene!.scroll.dispatchEvent(new Event('scroll'))
+    for (const top of [100, 140, 180, 220]) {
+      scene!.calls[flight]!.animation.currentTime = top * 2
+      scene!.scroll.scrollTop = top
+      scene!.scroll.dispatchEvent(new Event('scroll'))
+      expect(row.frames).toBe(original)
+    }
     expect(row.setKeyframes).not.toHaveBeenCalled()
-    scene!.scroll.scrollTop = 180
-    scene!.scroll.dispatchEvent(new Event('scroll'))
-    expect(row.setKeyframes).toHaveBeenCalledOnce()
-    const at = row.frames.find(frame => frame.offset === 0.5)!
-    // 80px past the actual 100px landing is a fresh Host scroll. Keep
-    // that delta in the old row's current paint, then drain it to zero.
-    const value = Number(String(at.translate).split(' ')[1]!.replace('px', ''))
-    const initial = Number(String(row.frames[0]!.translate).split(' ')[1]!.replace('px', ''))
-    expect(value).toBe(initial)
-    expect(value).toBeCloseTo(before + 80)
-    expect(row.frames.at(-1)!.translate).toBe('0px 0px')
     expect(scene!.calls[flight]!.cancel).not.toHaveBeenCalled()
   })
 

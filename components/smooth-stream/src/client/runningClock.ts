@@ -1,6 +1,11 @@
 const timing = { duration: 260, easing: 'cubic-bezier(.22,.75,.22,1)', fill: 'both' as const }
 let anchorId = 0
 
+function visibleCounter(element: Element): boolean {
+  if (element.closest('[hidden], [data-turn-process-hidden]')) return false
+  return element.checkVisibility?.({ contentVisibilityAuto: true, visibilityProperty: true }) ?? true
+}
+
 function roll(wheel: HTMLElement, before: string, after: string) {
   wheel.setAttribute('aria-hidden', 'true')
   wheel.style.cssText += ';position:absolute;overflow:clip;white-space:pre;pointer-events:none;user-select:none'
@@ -42,6 +47,7 @@ function changedRuns(before: string, value: string) {
 
 function rollNumbers(button: HTMLElement, label: HTMLElement, previous: string, active: Map<Element, () => void>, copyStyle = false) {
   active.get(button)?.()
+  if (!visibleCounter(label)) return
   const numbers = /\d+(?:[.,]\d+)*/g
   const old = previous.match(numbers) ?? []
   const fields = Array.from(label.childNodes).flatMap(node => node instanceof Text
@@ -224,6 +230,7 @@ export function installRunningClock(enabled: () => boolean) {
       const next = target.dataset.shimmerText
       if (!root || !text || !next || next === oldValue || text.textContent !== next) continue
       active.get(root)?.()
+      if (!visibleCounter(text)) continue
 
       // 仅滚动变化区间。进位导致位数变化时保留完整数字，避免只滚入一个前缀。
       let start = 0
